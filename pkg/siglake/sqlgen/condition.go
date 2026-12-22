@@ -188,6 +188,11 @@ func condition(c Column, op qbtypes.FilterOperator, value any) (string, error) {
 
 // searched is an operator that looks for a pattern in text.
 func searched(sql string, op qbtypes.FilterOperator, pattern string) (string, error) {
+	if op == qbtypes.FilterOperatorRegexp || op == qbtypes.FilterOperatorNotRegexp {
+		if _, err := Regexp(pattern); err != nil {
+			return "", err
+		}
+	}
 	switch op {
 	case qbtypes.FilterOperatorLike:
 		return fmt.Sprintf("%s like %s", sql, Str(pattern)), nil

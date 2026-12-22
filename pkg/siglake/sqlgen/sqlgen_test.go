@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SigNoz/signoz/pkg/errors"
+
 	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -102,4 +104,11 @@ func TestGroupsNamed(t *testing.T) {
 	assert.Equal(t, "false", amongst(keys, nil))
 	assert.Equal(t, "a in ('1', '2') and b in ('x') and (a || chr(31) || b) in ('1\x1fx', '2\x1fx')", amongst(keys, [][]string{{"1", "x"}, {"2", "x"}}))
 	assert.Equal(t, "a in ('1')", amongst(keys[:1], [][]string{{"1"}, {"1"}}))
+}
+
+func TestAnExpressionThatDoesNotCompile(t *testing.T) {
+	_, err := Condition(Column{SQL: "body", Kind: Text}, qbtypes.FilterOperatorRegexp, "(?=a)", false)
+	if err == nil || !errors.Asc(err, CodeInvalidRegexp) || !final(err) {
+		t.Fatalf("%v", err)
+	}
 }

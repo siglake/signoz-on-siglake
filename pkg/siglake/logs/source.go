@@ -197,8 +197,8 @@ func matches(column, lowered string) (string, error) {
 	if text, plain := plainText(lowered); plain {
 		return fmt.Sprintf("%s ilike %s", column, sqlgen.Str("%"+sqlgen.LikeText(text)+"%")), nil
 	}
-	if _, err := regexp.Compile(lowered); err != nil {
-		return "", errors.WrapInvalidInputf(err, errors.CodeInvalidInput, "regular expression does not compile: %q", lowered)
+	if _, err := sqlgen.Regexp(lowered); err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("regexp_like(lower(%s), %s)", column, sqlgen.Str(lowered)), nil
 }

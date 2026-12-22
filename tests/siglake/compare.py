@@ -16,6 +16,8 @@ right answers may differ; each is named, and counted by whoever keeps the report
   merged      in a table made of several queries' answers the columns grouped by name one of the queries, in stock any by the run
   words       a rejection that names two offenders, or a warning that names the keys of one name, has them in another
               order, in stock any by the run
+  regexp      what an expression engine says of an expression that it cannot read, after SigNoz's own words for it
+  statement   what a preview shows of a store's own SQL and of its estimates
   no order asked  the rows of a list for which the question asked no order stand in another
   level       the spans of one level of a flame graph in another order, in stock any by the run
   one of a group  what a group of pods, nodes or hosts is said to be beside its group's own names is one member's: of those
@@ -33,7 +35,8 @@ from typing import Any
 FLOAT = 1e-9
 PERCENTILE = 0.011  # a DDSketch's 1% and the rounding on top of it
 SKETCH = 0.021  # an exponential histogram's percentile: stock reads it from a sketch that is off by 1% at most, the fork from the buckets, off by as much
-TOOK = {"rowsScanned", "bytesScanned", "durationMs", "createdAt", "updatedAt", "lastObservedAt"}
+TOOK = {"last_observed_at", "rowsScanned", "bytesScanned", "durationMs", "createdAt", "updatedAt", "lastObservedAt"}
+REGEXP = "regular expression does not compile: "
 STATEMENT = {"db.statement.query", "db.statement.args", "estimate", "granules"}
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 WITHIN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -106,7 +109,7 @@ class Comparison:
         return not self.asks and (made_up(a, b) or (bool(WITHIN.search(a)) and WITHIN.sub("", a) == WITHIN.sub("", b)))
 
     def evaluated(self, key: str, a: Any, b: Any) -> bool:
-        if key == "unixMilli" and is_number(a) and is_number(b):
+        if (key == "unixMilli" or key in ("start", "end") and "/overall_status" in self.path) and is_number(a) and is_number(b):
             return a != b and abs(a - b) <= EVALUATED
         return key.startswith("related") and key.endswith("Link") and isinstance(a, str) and isinstance(b, str) and a != b and timeless(a) == timeless(b)
 
@@ -155,6 +158,8 @@ class Comparison:
             self.allowed["generated"] += 1
         elif where.endswith((".error.message", "].message")) and a != b and isinstance(a, str) and isinstance(b, str) and words(a) == words(b):
             self.allowed["words"] += 1
+        elif where.endswith(".error.message") and isinstance(a, str) and isinstance(b, str) and a.startswith(REGEXP) and b.startswith(REGEXP):
+            self.allowed["regexp"] += 1
         elif a != b or type(a) is not type(b):
             self.differ(where, f"{json.dumps(a)[:200]} and {json.dumps(b)[:200]}")
 

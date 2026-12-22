@@ -3,11 +3,9 @@ package metrics
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"regexp/syntax"
 	"strings"
 
-	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/querybuilder"
 	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	"github.com/SigNoz/signoz/pkg/telemetryschema/metricstelemetryschema"
@@ -204,9 +202,9 @@ func (s Source) Own(_ qbtypes.QueryInfo, field *telemetrytypes.LogicalField, op 
 // searched looks for a regular expression in the names and values of a point's labels, a line for each. SigNoz looks
 // for it in the labels as one JSON text, so an expression that reaches over a name and its value finds nothing here.
 func (s Source) searched(expression string) (string, error) {
-	matcher, err := regexp.Compile(expression)
+	matcher, err := sqlgen.Regexp(expression)
 	if err != nil {
-		return "", errors.WrapInvalidInputf(err, errors.CodeInvalidInput, "regular expression does not compile: %q", expression)
+		return "", err
 	}
 	for _, text := range []string{"__name__", "__temporality__", "__scope.name__", "__scope.version__", "__scope.schema_url__", s.Part.Name, s.Part.label} {
 		if text != "" && matcher.MatchString(text) {

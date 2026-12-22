@@ -53,7 +53,7 @@ func (s *storage) Read(_ context.Context, q qbtypes.QueryInfo, key *telemetrytyp
 func (s *storage) Compile(_ context.Context, q qbtypes.QueryInfo, field *telemetrytypes.LogicalField, op qbtypes.FilterOperator, value any, _ *sqlbuilder.SelectBuilder) (qbtypes.Compiled, error) {
 	cond, err := s.compile(q, field, op, value)
 	if err != nil {
-		if errors.Asc(err, CodeUnsupported) && s.refused == nil {
+		if final(err) && s.refused == nil {
 			s.refused = err
 		}
 		return qbtypes.Compiled{}, err
