@@ -46,6 +46,7 @@ import (
 	"github.com/SigNoz/signoz/pkg/queryparser"
 	"github.com/SigNoz/signoz/pkg/ruler"
 	"github.com/SigNoz/signoz/pkg/sharder"
+	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/sqlmigration"
 	"github.com/SigNoz/signoz/pkg/sqlmigrator"
 	"github.com/SigNoz/signoz/pkg/sqlschema"
@@ -127,6 +128,10 @@ func newQueryStack(
 	querier.BucketCache,
 	error,
 ) {
+	if asks, ok := siglakestore.Of(telemetryStore); ok {
+		return newSiglakeQueryStack(settings, config, asks, cache, fl)
+	}
+
 	metadataStore := telemetrymetadata.NewTelemetryMetaStore(settings, telemetryStore, fl)
 
 	cfg := config.Querier.Config

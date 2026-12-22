@@ -52,6 +52,8 @@ import (
 	"github.com/SigNoz/signoz/pkg/sharder"
 	"github.com/SigNoz/signoz/pkg/sharder/noopsharder"
 	"github.com/SigNoz/signoz/pkg/sharder/singlesharder"
+	siglakeprom "github.com/SigNoz/signoz/pkg/siglake/prom"
+	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/sqlmigration"
 	"github.com/SigNoz/signoz/pkg/sqlschema"
 	"github.com/SigNoz/signoz/pkg/sqlschema/sqlitesqlschema"
@@ -294,10 +296,17 @@ func NewTelemetryStoreProviderFactories() factory.NamedMap[factory.ProviderFacto
 			telemetrystorehook.NewInstrumentationFactory(),
 			telemetrystorehook.NewSettingsFactory(),
 		),
+		siglakestore.NewFactory(
+			telemetrystorehook.NewLoggingFactory(),
+			telemetrystorehook.NewInstrumentationFactory(),
+		),
 	)
 }
 
 func NewPrometheusProviderFactories(telemetryStore telemetrystore.TelemetryStore) factory.NamedMap[factory.ProviderFactory[prometheus.Prometheus, prometheus.Config]] {
+	if asks, ok := siglakestore.Of(telemetryStore); ok {
+		return factory.MustNewNamedMap(siglakeprom.NewFactory(asks))
+	}
 	return factory.MustNewNamedMap(
 		clickhouseprometheusv2.NewFactory(telemetryStore),
 	)
