@@ -82,6 +82,21 @@ def test_when_a_rule_was_looked_at():
     assert compare("/api/v5/query_range", {}, (200, at(1797965689191)), (200, at(1797965690000))).differences
 
 
+def test_what_a_rule_found():
+    of = lambda value: {"items": [{"value": value}]}
+    history = "/api/v2/rules/a/history/timeline"
+    assert compare(history, {}, (200, of(1045000000)), (200, of(1044999900))).allowed == {"percentile": 1}
+    assert compare(history, {}, (200, of(1045000000)), (200, of(1044990000))).differences
+
+
+def test_an_alert_of_no_data():
+    at = lambda seen, mark, name="till": {"items": [{"fingerprint": mark, "labels": [{"key": {"name": "lastSeen"}, "value": seen}, {"key": {"name": "alertname"}, "value": name}]}]}
+    history = "/api/v2/rules/a/history/timeline"
+    assert compare(history, {}, (200, at("2026-12-22 22:07:55", 1)), (200, at("2026-12-22 22:07:47", 2))).allowed == {"evaluated": 1}
+    assert compare(history, {}, (200, at("2026-12-22 22:07:55", 1)), (200, at("2026-12-22 22:17:47", 2))).differences
+    assert compare(history, {}, (200, at("2026-12-22 22:07:55", 1)), (200, at("2026-12-22 22:07:47", 2, "shop"))).differences
+
+
 def test_records_that_measure_the_same():
     records = lambda *rows: {"records": [{"hostName": name, "cpu": cpu} for name, cpu in rows]}
     assert held({}, records(("a", 1), ("b", 1)), records(("b", 1), ("a", 1))).allowed == {"ties": 1}

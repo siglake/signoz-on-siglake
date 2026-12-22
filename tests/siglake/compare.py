@@ -12,7 +12,8 @@ right answers may differ; each is named, and counted by whoever keeps the report
   points      the points of a series in another order (stock gives those of a formula in any, by the run)
   alias       `__result_0` where the other says nothing: a formula's, in stock by the run
   float       two floats within 1e-9 of each other, relatively, and not equal
-  percentile  a percentile within its bound (PERCENTILE), where ClickHouse's is of a sample or of a sketch
+  percentile  a percentile within its bound (PERCENTILE), where ClickHouse's is of a sample or of a sketch; in what a rule has
+              found, which does not say what it asked, within a millionth, to which Siglake's reader places one between two values
   expires     when a link made just now ends, within EXPIRES of each other
   took        times taken, rows and bytes read, and the like
   merged      in a table made of several queries' answers the columns grouped by name one of the queries, in stock any by the run
@@ -26,7 +27,8 @@ right answers may differ; each is named, and counted by whoever keeps the report
   level       the spans of one level of a flame graph in another order, in stock any by the run
   one of a group  what a group of pods, nodes or hosts is said to be beside its group's own names is one member's: of those
               whose newest point is of one time each store takes another
-  evaluated   when a rule was looked at: each server looks at its rules at times of its own
+  evaluated   when a rule was looked at: each server looks at its rules at times of its own, writes the last such time into
+              the labels of an alert of no data, and makes the alert's fingerprint of its labels
 """
 
 import csv
@@ -38,6 +40,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 FLOAT = 1e-9
+PLACED = 1e-6
 PERCENTILE = 0.011  # a DDSketch's 1% and the rounding on top of it
 SKETCH = 0.021  # an exponential histogram's percentile: stock reads it from a sketch that is off by 1% at most, the fork from the buckets, off by as much
 TOOK = {"auth_token.last_observed_at.max.time", "auth_token.last_observed_at.max.time_unix", "rowsScanned", "bytesScanned", "durationMs", "createdAt", "updatedAt", "lastObservedAt"}
@@ -73,6 +76,12 @@ def made_up(a: str, b: str) -> bool:
 def named_after_one(a: str, b: str) -> bool:
     of_a, of_b = SUFFIXED.match(a), SUFFIXED.match(b)
     return bool(of_a and of_b and of_a[1] == of_b[1])
+
+
+def looked_at_last(a: dict, b: dict) -> bool:
+    """Two alerts of no data, each with the time of its server's last look among its labels."""
+    seen = [datetime.fromisoformat(label["value"]) for item in (a, b) for label in item.get("labels") or [] if isinstance(label, dict) and label.get("key", {}).get("name") == "lastSeen"]
+    return len(seen) == 2 and abs(seen[0] - seen[1]) <= timedelta(milliseconds=EVALUATED)
 
 
 def ends_together(a: Any, b: Any) -> bool:
@@ -145,11 +154,17 @@ class Comparison:
     def values(self, where: str, a: Any, b: Any) -> None:
         if is_number(a) and is_number(b):
             allowance = self.number(a, b)
+            if allowance is None and "/history/" in self.path and where.endswith(".value") and abs(a - b) <= PLACED * max(abs(a), abs(b)):
+                allowance = "percentile"
             if allowance is None:
                 self.differ(where, f"{a!r} and {b!r}")
             elif allowance:
                 self.allowed[allowance] += 1
         elif isinstance(a, dict) and isinstance(b, dict):
+            if "/history" in self.path and looked_at_last(a, b):
+                self.allowed["evaluated"] += 1
+                without = lambda item: {k: v for k, v in item.items() if k not in ("fingerprint", "labels")} | {"labels": [label for label in item["labels"] if label["key"]["name"] != "lastSeen"]}
+                a, b = without(a), without(b)
             for key in sorted(set(a) | set(b)):
                 if key in STATEMENT and self.path.startswith("/api/v5/query_range/preview"):
                     # A preview of what a store is asked, in its own language, and what it says of reading for it.

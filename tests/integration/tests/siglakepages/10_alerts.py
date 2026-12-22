@@ -58,11 +58,13 @@ def channel(notification_channel, create_webhook_notification_channel) -> str:
 
 
 def test_each_kind_fires_and_clears(ask: Callable, channel: str, insert_logs, insert_traces, insert_metrics, create_alert_rule) -> None:
-    # A rule's window ends two minutes before it is looked at, at a full minute.
-    at = datetime.now(tz=UTC).replace(second=0, microsecond=0) - timedelta(minutes=3)
+    # A rule's window is the two minutes up to the last full one (the suites' servers look without a delay): the records
+    # are in it for one minute or two, and then no more. All are of one step of five seconds: of several steps over the
+    # target an alert has the value of the first, and stock's come in the order of a hash table.
+    at = datetime.now(tz=UTC).replace(second=0, microsecond=0) - timedelta(minutes=1)
     since = int((at - timedelta(minutes=10)).timestamp() * 1000)
     shop = {"service.name": "till"}
-    second = lambda n: at + timedelta(seconds=5 + n)
+    second = lambda n: at + timedelta(seconds=5, milliseconds=200 * n)
     insert_logs([Logs(timestamp=second(n), resources=shop, severity_text="ERROR" if n % 4 else "INFO", body=f"card refused {n}" if n % 2 else "paid") for n in range(20)])
     span = lambda n, **more: Traces(timestamp=second(n), duration=timedelta(milliseconds=100 * n), trace_id=TraceIdGenerator.trace_id(), span_id=TraceIdGenerator.span_id(), parent_span_id="", status_code=TracesStatusCode.STATUS_CODE_OK, resources=shop, **more)
     talks = {"gen_ai.request.model": "m", "gen_ai.operation.name": "chat", "gen_ai.usage.input_tokens": 700, "gen_ai.usage.output_tokens": 90}
@@ -71,10 +73,13 @@ def test_each_kind_fires_and_clears(ask: Callable, channel: str, insert_logs, in
 
     rules = {kind: create_alert_rule(rule(kind, channel)) for kind in RULES} | {"absent": create_alert_rule(rule("logs", channel, absent=True))}
 
-    def history(of: str) -> list[dict]:
+    lines: dict[str, list[dict]] = {}
+
+    def history(of: str) -> list[str]:
         response = ask("GET", f"/api/v2/rules/{rules[of]}/history/timeline", params={"start": since, "end": int(time.time() * 1000) + 60_000, "limit": 50, "order": "asc"})
         assert response.status_code == HTTPStatus.OK, response.text
-        return [item["state"] for item in response.json()["data"]["items"] or []]
+        lines[of] = response.json()["data"]["items"] or []
+        return [item["state"] for item in lines[of]]
 
     told: dict[str, list] = {}
     deadline = time.monotonic() + 420
@@ -89,6 +94,14 @@ def test_each_kind_fires_and_clears(ask: Callable, channel: str, insert_logs, in
         for part in ("stats", "overall_status", "top_contributors"):
             response = ask("GET", f"/api/v2/rules/{of}/history/{part}", params={"start": since, "end": int(time.time() * 1000)})
             assert response.status_code == HTTPStatus.OK, f"{kind} {part}: {response.text}"
+            if part == "stats" and kind != "absent":
+                # A server looks at a rule every 15 seconds at times of its own, so two servers may tell of times that are one
+                # look apart: what holds for each is that its average goes with its own timeline.
+                changes = [(item["overallState"], item["unixMilli"]) for item in lines[kind] if item["overallStateChanged"]]
+                took = [min(rest for state, rest in changes if state == "inactive" and rest > at) - at for state, at in changes if state == "firing"]
+                stats = response.json()["data"]
+                assert took and stats["totalCurrentTriggers"] == len(took), f"{kind}: {changes} {stats}"
+                assert abs(stats["currentAvgResolutionTime"] - sum(took) / len(took) / 1000) < 0.001, f"{kind}: {changes} {stats}"
 
 
 def test_a_rule_in_clickhouse_sql(ask: Callable, channel: str) -> None:
