@@ -18,7 +18,7 @@ import (
 )
 
 // operators answers the questions that join the spans of others: `A => B`, `A -> B`, `A && NOT B`.
-type operators struct{ *builder }
+type operators struct{ *Builder }
 
 var _ qbtypes.TraceOperatorStatementBuilder = operators{}
 
@@ -29,7 +29,7 @@ func NewOperatorStatementBuilder(settings factory.ProviderSettings, asks store.S
 // joining is one such question while it is written: the spans of each query, and of each join of them, are a named
 // part of the statement.
 type joining struct {
-	*builder
+	*Builder
 	orgID      valuer.UUID
 	operator   *tracesstatementbuilder.Operator
 	start, end uint64
@@ -50,7 +50,7 @@ func (o operators) Build(ctx context.Context, orgID valuer.UUID, start, end uint
 	if err != nil {
 		return nil, err
 	}
-	j := &joining{builder: o.builder, orgID: orgID, operator: operator, start: querybuilder.ToNanoSecs(start), end: querybuilder.ToNanoSecs(end), named: map[string]string{}}
+	j := &joining{Builder: o.Builder, orgID: orgID, operator: operator, start: querybuilder.ToNanoSecs(start), end: querybuilder.ToNanoSecs(end), named: map[string]string{}}
 	matched, err := j.spans(ctx, query.ParsedExpression)
 	if err != nil {
 		return nil, err
@@ -176,7 +176,7 @@ func (j *joining) query(ctx context.Context, name string) (string, error) {
 		return "", err
 	}
 	tracesstatementbuilder.AdjustKeys(keys, query, qbtypes.RequestTypeRaw)
-	source, err := j.source(ctx, query.Filter, j.start)
+	source, err := j.SourceFor(ctx, query.Filter, j.start)
 	if err != nil {
 		return "", err
 	}

@@ -105,11 +105,13 @@ func toUint64(row []any, idx int) uint64 {
 	if idx < 0 || idx >= len(row) || row[idx] == nil {
 		return 0
 	}
-	v, ok := row[idx].(uint64)
-	if !ok {
-		return 0
+	switch v := row[idx].(type) {
+	case uint64:
+		return v
+	case int64: // a count in Siglake
+		return uint64(max(v, 0))
 	}
-	return v
+	return 0
 }
 
 // applyOpsToItems sets topLevelOps for matching service names.

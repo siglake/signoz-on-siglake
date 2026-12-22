@@ -18,36 +18,41 @@ import (
 	"github.com/SigNoz/signoz/pkg/valuer"
 )
 
-type builder struct {
+// Builder answers questions about spans. It is a statement builder, and what the builder of the scoped traces is made with.
+type Builder struct {
 	logger   *slog.Logger
 	asks     store.Store
 	metadata telemetrytypes.MetadataStore
 	flagger  flagger.Flagger
+	// searched is how many spans a search of all their parts may look through.
+	searched int64
 }
 
-var _ qbtypes.StatementBuilder[qbtypes.TraceAggregation] = (*builder)(nil)
+var _ qbtypes.StatementBuilder[qbtypes.TraceAggregation] = (*Builder)(nil)
 
-func NewStatementBuilder(settings factory.ProviderSettings, asks store.Store, metadata telemetrytypes.MetadataStore, fl flagger.Flagger) qbtypes.StatementBuilder[qbtypes.TraceAggregation] {
-	return newBuilder(settings, asks, metadata, fl)
+func NewStatementBuilder(settings factory.ProviderSettings, asks store.Store, metadata telemetrytypes.MetadataStore, fl flagger.Flagger, searched int64) *Builder {
+	b := newBuilder(settings, asks, metadata, fl)
+	b.searched = searched
+	return b
 }
 
-func newBuilder(settings factory.ProviderSettings, asks store.Store, metadata telemetrytypes.MetadataStore, fl flagger.Flagger) *builder {
-	return &builder{logger: factory.NewScopedProviderSettings(settings, "github.com/SigNoz/signoz/pkg/siglake/traces").Logger(), asks: asks, metadata: metadata, flagger: fl}
+func newBuilder(settings factory.ProviderSettings, asks store.Store, metadata telemetrytypes.MetadataStore, fl flagger.Flagger) *Builder {
+	return &Builder{logger: factory.NewScopedProviderSettings(settings, "github.com/SigNoz/signoz/pkg/siglake/traces").Logger(), asks: asks, metadata: metadata, flagger: fl}
 }
 
 type query = qbtypes.QueryBuilderQuery[qbtypes.TraceAggregation]
 
-func (b *builder) keys(ctx context.Context, orgID valuer.UUID, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
+func (b *Builder) keys(ctx context.Context, orgID valuer.UUID, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
 	keys, _, err := b.metadata.GetKeysMulti(ctx, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, selectors))
 	return keys, err
 }
 
-func (b *builder) info(ctx context.Context, orgID valuer.UUID, start, end uint64) qbtypes.QueryInfo {
+func (b *Builder) info(ctx context.Context, orgID valuer.UUID, start, end uint64) qbtypes.QueryInfo {
 	return querybuilder.NewQueryInfo(ctx, orgID, b.flagger, telemetrytypes.SignalTraces, nil, start, end)
 }
 
-// source is the table to the conditions of a filter, for which the entry points are looked for when it asks for them.
-func (b *builder) source(ctx context.Context, filter *qbtypes.Filter, start uint64) (Source, error) {
+// SourceFor is the table to the conditions of a filter, for which the entry points are looked for when it asks for them.
+func (b *Builder) SourceFor(ctx context.Context, filter *qbtypes.Filter, start uint64) (Source, error) {
 	source := Source{From: b.asks.Table("traces")}
 	if filter != nil && AsksEntryPoint(filter.Expression) {
 		operations, err := OperationsOf(b.asks).Since(ctx, start)
@@ -66,12 +71,12 @@ func expression(filter *qbtypes.Filter) string {
 	return filter.Expression
 }
 
-func (b *builder) Build(ctx context.Context, orgID valuer.UUID, start, end uint64, requestType qbtypes.RequestType, query query, variables map[string]qbtypes.VariableItem) (*qbtypes.Statement, error) {
-	return b.build(ctx, orgID, start, end, requestType, query, variables)
+func (b *Builder) Build(ctx context.Context, orgID valuer.UUID, start, end uint64, requestType qbtypes.RequestType, query query, variables map[string]qbtypes.VariableItem) (*qbtypes.Statement, error) {
+	return b.BuildAmong(ctx, orgID, start, end, requestType, query, variables)
 }
 
-// build answers a question about the spans that meet the filter and the conditions.
-func (b *builder) build(ctx context.Context, orgID valuer.UUID, start, end uint64, requestType qbtypes.RequestType, query query, variables map[string]qbtypes.VariableItem, conds ...string) (*qbtypes.Statement, error) {
+// BuildAmong answers a question about the spans that meet the filter and the conditions.
+func (b *Builder) BuildAmong(ctx context.Context, orgID valuer.UUID, start, end uint64, requestType qbtypes.RequestType, query query, variables map[string]qbtypes.VariableItem, conds ...string) (*qbtypes.Statement, error) {
 	start, end = querybuilder.ToNanoSecs(start), querybuilder.ToNanoSecs(end)
 	whole := false
 	if requestType == qbtypes.RequestTypeRaw {
@@ -83,7 +88,7 @@ func (b *builder) build(ctx context.Context, orgID valuer.UUID, start, end uint6
 		return nil, err
 	}
 	tracesstatementbuilder.AdjustKeys(keys, &query, requestType)
-	source, err := b.source(ctx, query.Filter, start)
+	source, err := b.SourceFor(ctx, query.Filter, start)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +122,9 @@ func (b *builder) build(ctx context.Context, orgID valuer.UUID, start, end uint6
 		return nil, err
 	}
 	if filter.SearchesAll {
+		if err := sqlgen.SearchedRows(ctx, b.asks, source, source.From, start, end, query.Filter.Expression, options, b.searched); err != nil {
+			return nil, err
+		}
 		statement.Warnings = append(statement.Warnings, querybuilder.SearchWarning)
 	}
 	return statement, nil
@@ -185,7 +193,7 @@ func grouped(ctx context.Context, g *sqlgen.Grouped, query query, requestType qb
 
 // traces lists the traces that have a span meeting the filter, by their longest root span in the range, the longest
 // first. Which they are is asked first: they are then counted by name.
-func (b *builder) traces(ctx context.Context, source Source, options sqlgen.FilterOptions, query query, start, end uint64) (*qbtypes.Statement, sqlgen.Filter, error) {
+func (b *Builder) traces(ctx context.Context, source Source, options sqlgen.FilterOptions, query query, start, end uint64) (*qbtypes.Statement, sqlgen.Filter, error) {
 	filter, err := sqlgen.Where(ctx, source, expression(query.Filter), options)
 	if err != nil {
 		return nil, filter, err

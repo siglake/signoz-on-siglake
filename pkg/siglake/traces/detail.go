@@ -22,7 +22,7 @@ import (
 )
 
 // detail reads one trace: its waterfall, its flame graph, its figures and its thread of messages.
-type detail struct{ *builder }
+type detail struct{ *Builder }
 
 var _ spantypes.TraceStore = detail{}
 
@@ -200,7 +200,7 @@ func attribute(name string, dataType telemetrytypes.FieldDataType) *telemetrytyp
 }
 
 // attributes reads what the attributes of these names are known as.
-func (b *builder) attributes(ctx context.Context, orgID valuer.UUID, names []string) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
+func (b *Builder) attributes(ctx context.Context, orgID valuer.UUID, names []string) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
 	selectors := make([]*telemetrytypes.FieldKeySelector, len(names))
 	for i, name := range names {
 		selectors[i] = &telemetrytypes.FieldKeySelector{Name: name, Signal: telemetrytypes.SignalTraces, FieldContext: telemetrytypes.FieldContextAttribute, SelectorMatchType: telemetrytypes.FieldSelectorMatchTypeExact}
@@ -209,7 +209,7 @@ func (b *builder) attributes(ctx context.Context, orgID valuer.UUID, names []str
 }
 
 // used are the columns of usage.
-func (b *builder) used(ctx context.Context, info qbtypes.QueryInfo, keys map[string][]*telemetrytypes.TelemetryFieldKey) ([]string, error) {
+func (b *Builder) used(ctx context.Context, info qbtypes.QueryInfo, keys map[string][]*telemetrytypes.TelemetryFieldKey) ([]string, error) {
 	columns := make([]string, len(usage))
 	for i, name := range usage {
 		made, err := sqlgen.Select(ctx, Source{}, info, attribute(name, telemetrytypes.FieldDataTypeNumber), telemetrytypes.FieldDataTypeFloat64, keys)
@@ -222,7 +222,7 @@ func (b *builder) used(ctx context.Context, info qbtypes.QueryInfo, keys map[str
 }
 
 // has is the condition that a span has one of the attributes.
-func (b *builder) has(ctx context.Context, info qbtypes.QueryInfo, keys map[string][]*telemetrytypes.TelemetryFieldKey, names ...string) (string, error) {
+func (b *Builder) has(ctx context.Context, info qbtypes.QueryInfo, keys map[string][]*telemetrytypes.TelemetryFieldKey, names ...string) (string, error) {
 	conds := make([]string, len(names))
 	for i, name := range names {
 		filter, err := sqlgen.Exists(ctx, Source{}, info, attribute(name, telemetrytypes.FieldDataTypeString), keys)
@@ -482,7 +482,7 @@ func (d detail) SearchTraceSpans(ctx context.Context, orgID valuer.UUID, traceID
 	if err != nil {
 		return nil, failed(err, "field keys")
 	}
-	source, err := d.source(ctx, &qbtypes.Filter{Expression: query}, uint64(bounds.Start.UnixNano()))
+	source, err := d.SourceFor(ctx, &qbtypes.Filter{Expression: query}, uint64(bounds.Start.UnixNano()))
 	if err != nil {
 		return nil, failed(err, "entry points")
 	}
@@ -561,4 +561,55 @@ func (d detail) GetSpanDurationByField(ctx context.Context, traceID string, boun
 		durations[value] += uint64(max(end-max(start, reached[value]), 0))
 		reached[value] = max(reached[value], end)
 	})
+}
+
+// OldSpan is a span of a trace as SigNoz's first page of one has it.
+type OldSpan struct {
+	Start                                                              time.Time
+	Duration                                                           int64
+	SpanID, Service, Name, StatusMessage, StatusCodeString, KindString string
+	Kind                                                               int64
+	HasError                                                           bool
+	References                                                         string
+	Events                                                             []string
+	Texts, Resource                                                    map[string]string
+	Numbers                                                            map[string]float64
+	Bools                                                              map[string]bool
+}
+
+// OldSpans reads the spans of a trace in their order.
+func OldSpans(ctx context.Context, asks store.Store, traceID string, bounds *spantypes.TraceBounds) ([]OldSpan, error) {
+	var a answer
+	a.as("timestamp", sqlgen.AsTime, "timestamp_ns")
+	a.columns("duration_nano", "span_id", "has_error", "kind")
+	a.add("service", "service_name")
+	a.columns("name")
+	a.links()
+	a.add("texts", own.Maps()[0])
+	a.as("numbers", sqlgen.AsNumbers, own.Maps()[1:3]...)
+	a.add("bools", own.Maps()[3])
+	a.as("resource", sqlgen.AsTexts, resource.Maps()...)
+	a.events()
+	a.columns("status_message", "status_code_string", "kind_string")
+	asked, err := asks.ClickhouseDB().Query(ctx, a.sql(asks.Table("traces"), []string{at(traceID, bounds.Start, bounds.End)}, inOrder))
+	if err != nil {
+		return nil, failed(err, "trace spans")
+	}
+	defer asked.Close()
+	spans := []OldSpan{}
+	for asked.Next() {
+		span := OldSpan{}
+		if err := asked.Scan(&span.Start, &span.Duration, &span.SpanID, &span.HasError, &span.Kind, &span.Service, &span.Name, &span.References,
+			&span.Texts, &span.Numbers, &span.Bools, &span.Resource, &span.Events, &span.StatusMessage, &span.StatusCodeString, &span.KindString); err != nil {
+			return nil, failed(err, "trace spans")
+		}
+		if span.Texts == nil {
+			span.Texts = map[string]string{}
+		}
+		spans = append(spans, span)
+	}
+	if err := asked.Err(); err != nil {
+		return nil, failed(err, "trace spans")
+	}
+	return firsts(spans, func(span *OldSpan) string { return span.SpanID }), nil
 }

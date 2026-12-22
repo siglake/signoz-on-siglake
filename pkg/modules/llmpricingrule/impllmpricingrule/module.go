@@ -284,7 +284,12 @@ func (module *module) discoverModels(ctx context.Context, orgID valuer.UUID) ([]
 		}
 		var spanCount uint64
 		if countIdx >= 0 && countIdx < len(row) {
-			spanCount, _ = row[countIdx].(uint64)
+			switch n := row[countIdx].(type) {
+			case uint64:
+				spanCount = n
+			case int64: // a count in Siglake
+				spanCount = uint64(max(n, 0))
+			}
 		}
 		models = append(models, &llmpricingruletypes.UnmappedModel{ModelName: name, Provider: provider, SpanCount: spanCount})
 	}

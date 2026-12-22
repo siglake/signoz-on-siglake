@@ -11,6 +11,8 @@ import (
 	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/modules/services"
 	"github.com/SigNoz/signoz/pkg/querier"
+	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
+	siglaketraces "github.com/SigNoz/signoz/pkg/siglake/traces"
 	"github.com/SigNoz/signoz/pkg/telemetryschema/tracestelemetryschema"
 	"github.com/SigNoz/signoz/pkg/telemetrystore"
 	"github.com/SigNoz/signoz/pkg/types/ctxtypes"
@@ -37,6 +39,9 @@ func NewModule(q querier.Querier, ts telemetrystore.TelemetryStore) services.Mod
 // FetchTopLevelOperations returns top-level operations per service using db query.
 func (m *module) FetchTopLevelOperations(ctx context.Context, start time.Time, services []string) (map[string][]string, error) {
 	ctx = m.withServicesContext(ctx, "FetchTopLevelOperations")
+	if asks, ok := siglakestore.Of(m.TelemetryStore); ok {
+		return siglaketraces.ByService(ctx, asks, start, services)
+	}
 
 	db := m.TelemetryStore.ClickhouseDB()
 	query := fmt.Sprintf("SELECT name, serviceName, max(time) as ts FROM %s.%s WHERE time >= @start", tracestelemetryschema.DBName, tracestelemetryschema.TopLevelOperationsTableName)

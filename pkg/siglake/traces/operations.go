@@ -91,3 +91,32 @@ func Among(operations []Operation) string {
 	}
 	return fmt.Sprintf("span_name in (%s) and (service_name || chr(31) || span_name) in (%s)", sqlgen.Strs(names), sqlgen.Strs(both))
 }
+
+// ByService gives the names of the operations with a span at or after a time, those of the latest spans first, for the
+// services named or for all. SigNoz's pages expect the name of what a collector counts past its limit before them.
+func ByService(ctx context.Context, asks store.Store, start time.Time, services []string) (map[string][]string, error) {
+	all, err := OperationsOf(asks).kept.All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var found []Operation
+	for operation, last := range all {
+		if last >= start.UnixNano() && (len(services) == 0 || slices.Contains(services, operation.Service)) {
+			found = append(found, operation)
+		}
+	}
+	slices.SortFunc(found, func(a, b Operation) int {
+		return cmp.Or(cmp.Compare(all[b], all[a]), cmp.Compare(a.Service, b.Service), cmp.Compare(a.Name, b.Name))
+	})
+	names := map[string][]string{}
+	for _, operation := range found[:min(len(found), mostOperations)] {
+		if names[operation.Service] == nil {
+			names[operation.Service] = []string{"overflow_operation"}
+		}
+		names[operation.Service] = append(names[operation.Service], operation.Name)
+	}
+	return names, nil
+}
+
+// mostOperations is how many SigNoz asks for.
+const mostOperations = 5000
