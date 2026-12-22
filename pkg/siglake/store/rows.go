@@ -51,6 +51,10 @@ func newRows(asked *client.Rows, shape []sqlgen.Out) (*rows, error) {
 		if at+out.From > len(names) {
 			return nil, errors.NewInternalf(client.CodeFailed, "an answer of %d columns was to have more", len(names))
 		}
+		if out.As == sqlgen.AsNothing {
+			at += out.From
+			continue
+		}
 		c := column{Out: out, first: at, scan: scanType(types[at])}
 		switch out.As {
 		case sqlgen.AsNumbers:

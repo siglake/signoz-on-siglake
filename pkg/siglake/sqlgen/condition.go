@@ -120,7 +120,9 @@ func (c Column) numbered() side {
 // being answered by the table's index alone.
 func Condition(c Column, op qbtypes.FilterOperator, value any, twoValued bool) (string, error) {
 	cond, err := condition(c, op, value)
-	if err != nil || !twoValued || c.Always || negative(op) || op == qbtypes.FilterOperatorExists || op == qbtypes.FilterOperatorNotExists {
+	// A column's own way to ask for a value (Equals, Among) reads the map, even where the column itself never reads NULL.
+	never := c.Always && c.Equals == nil && c.Among == nil
+	if err != nil || !twoValued || never || negative(op) || op == qbtypes.FilterOperatorExists || op == qbtypes.FilterOperatorNotExists {
 		return cond, err
 	}
 	return fmt.Sprintf("coalesce(%s, false)", cond), nil
@@ -166,6 +168,9 @@ func condition(c Column, op qbtypes.FilterOperator, value any) (string, error) {
 	}
 	switch v := value.(type) {
 	case bool:
+		if c.Truth != "" {
+			return fmt.Sprintf("%s %s %t", c.Truth, sign, v), nil
+		}
 		if c.Kind == Bool {
 			return fmt.Sprintf("%s %s %t", c.native().of(op), sign, v), nil
 		}

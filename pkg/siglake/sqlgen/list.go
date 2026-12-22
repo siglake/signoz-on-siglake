@@ -69,7 +69,7 @@ func (l *List) Statement(ctx context.Context) (*qbtypes.Statement, Filter, error
 	if filter.SQL != "" {
 		conds = append(conds, filter.SQL)
 	}
-	var orders []string
+	var orders, ordered []string
 	for i := range l.Order {
 		order := &l.Order[i]
 		selected, err := Select(ctx, l.Source, l.Options.Query, &order.Key.TelemetryFieldKey, telemetrytypes.FieldDataTypeUnspecified, l.Options.Keys)
@@ -77,7 +77,14 @@ func (l *List) Statement(ctx context.Context) (*qbtypes.Statement, Filter, error
 			return nil, Filter{}, err
 		}
 		warnings = append(warnings, selected.Warnings...)
-		orders = append(orders, orderTerm(selected.SQL, order.Direction))
+		term := selected.SQL
+		if strings.Contains(term, "attribute(") {
+			// The reader takes its function in a select list and not in an order: a column behind those of the answer.
+			term = fmt.Sprintf("o%d", i)
+			ordered = append(ordered, fmt.Sprintf("%s as %s", selected.SQL, term))
+			shape = append(shape, Out{As: AsNothing})
+		}
+		orders = append(orders, orderTerm(term, order.Direction))
 	}
 	if len(l.Order) > 0 && orders[0] == orderTerm("timestamp_ns", l.Order[0].Direction) {
 		edge, err := l.edge(ctx, conds, l.Order[0].Direction)
@@ -104,7 +111,7 @@ func (l *List) Statement(ctx context.Context) (*qbtypes.Statement, Filter, error
 		}
 		selects[i] = strings.Join(parts, ", ")
 	}
-	sql := fmt.Sprintf("select %s from %s%s", strings.Join(selects, ", "), l.From, where(conds))
+	sql := fmt.Sprintf("select %s from %s%s", strings.Join(append(selects, ordered...), ", "), l.From, where(conds))
 	if len(orders) > 0 {
 		sql += " order by " + strings.Join(orders, ", ")
 	}

@@ -37,35 +37,50 @@ func Aggregate(ctx context.Context, source Source, expression string, rateInterv
 	if err := query.SelectItems[0].Accept(v); err != nil {
 		return Aggregated{}, err
 	}
-	written := chparser.Format(query.SelectItems[0])
-	made := Aggregated{SQL: written, Warnings: v.warnings}
-	// Alone an aggregation keeps its type. In arithmetic each is a decimal, as every quotient is to ClickHouse, where
-	// DataFusion divides two whole numbers without a rest.
-	alone := len(v.calls) == 1 && strings.TrimSpace(written) == v.calls[0].name+"()" && !v.rate
-	for i := len(v.calls) - 1; i >= 0; i-- {
-		sql := v.calls[i].sql
-		if !alone {
-			sql = fmt.Sprintf("cast(%s as double)", sql)
-		}
-		made.SQL = strings.ReplaceAll(made.SQL, v.calls[i].name+"()", sql)
-	}
-	if v.rate {
-		made.SQL = fmt.Sprintf("%s / %s", made.SQL, Double(float64(rateInterval)))
-	}
-	return made, nil
+	return Aggregated{SQL: v.Written(chparser.Format(query.SelectItems[0]), rateInterval), Warnings: v.warnings}, nil
+}
+
+// Calls are the aggregations of an expression. Each has a name in its place there until the whole is written.
+type Calls struct {
+	made []call
+	rate bool
 }
 
 type call struct{ name, sql string }
 
+// Put takes a call out of its expression.
+func (c *Calls) Put(fn *chparser.FunctionExpr, sql string, rate bool) {
+	made := call{name: fmt.Sprintf("siglake_aggregation_%d", len(c.made)), sql: sql}
+	c.made, c.rate = append(c.made, made), c.rate || rate
+	fn.Name.Name = made.name
+	fn.Params = &chparser.ParamExprList{Items: &chparser.ColumnExprList{}}
+}
+
+// Written is the expression with the aggregations put back. Alone an aggregation keeps its type. In arithmetic each is
+// a decimal, as every quotient is to ClickHouse, where DataFusion divides two whole numbers without a rest.
+func (c *Calls) Written(expression string, rateInterval uint64) string {
+	alone := len(c.made) == 1 && strings.TrimSpace(expression) == c.made[0].name+"()" && !c.rate
+	for i := len(c.made) - 1; i >= 0; i-- {
+		sql := c.made[i].sql
+		if !alone {
+			sql = fmt.Sprintf("cast(%s as double)", sql)
+		}
+		expression = strings.ReplaceAll(expression, c.made[i].name+"()", sql)
+	}
+	if c.rate {
+		return fmt.Sprintf("%s / %s", expression, Double(float64(rateInterval)))
+	}
+	return expression
+}
+
 type aggregates struct {
+	Calls
 	chparser.DefaultASTVisitor
 	ctx       context.Context
 	source    Source
 	options   FilterOptions
 	arguments map[string]string
-	calls     []call
 	warnings  []string
-	rate      bool
 }
 
 // VisitFunctionExpr puts a name in the place of each aggregation, and keeps what stands for it.
@@ -98,11 +113,7 @@ func (v *aggregates) VisitFunctionExpr(fn *chparser.FunctionExpr) error {
 	if err != nil {
 		return err
 	}
-	made := call{name: fmt.Sprintf("siglake_aggregation_%d", len(v.calls)), sql: sql}
-	v.calls = append(v.calls, made)
-	v.rate = v.rate || function.Rate
-	fn.Name.Name = made.name
-	fn.Params = &chparser.ParamExprList{Items: &chparser.ColumnExprList{}}
+	v.Put(fn, sql, function.Rate)
 	return nil
 }
 
@@ -142,7 +153,11 @@ func (v *aggregates) aggregation(name string, function querybuilder.AggrFunc, ar
 		}
 		v.warnings = append(v.warnings, values[i].Warnings...)
 	}
+	return Call(name, function, values, filter)
+}
 
+// Call is one aggregation of values, over the rows that the filter (` filter (where ...)` or nothing) leaves.
+func Call(name string, function querybuilder.AggrFunc, values []Selected, filter string) (string, error) {
 	base := strings.TrimSuffix(function.FuncName, "If")
 	switch {
 	case function.Rate && function.FuncCombinator:

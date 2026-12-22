@@ -38,6 +38,8 @@ const (
 	AsScope = "scope"
 	// AsDocument: four maps made one value of SigNoz's JSON columns.
 	AsDocument = "document"
+	// AsNothing: a column that orders the answer and is not in it.
+	AsNothing = "nothing"
 	// AsScopeDocument is AsScope as a value of SigNoz's JSON columns.
 	AsScopeDocument = "scope document"
 )
@@ -93,4 +95,12 @@ func Open(text string) (sql string, shape []Out, ok bool) {
 		}
 	}
 	return sql, shape, true
+}
+
+// Shown is a statement as someone is to read it: without the mark, where it has one.
+func Shown(text string) string {
+	if sql, _, ok := Open(text); ok {
+		return sql
+	}
+	return text
 }

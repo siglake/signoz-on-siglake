@@ -25,6 +25,7 @@ const Provider = "siglake"
 // Store is what the packages under pkg/siglake ask through.
 type Store interface {
 	telemetrystore.TelemetryStore
+	telemetrystore.TraceTimes
 	// Ask sends a question written by this program and gives its rows.
 	Ask(ctx context.Context, sql string) (driver.Rows, error)
 	// Table is a table of the workspace this SigNoz shows: logs, traces or metrics.

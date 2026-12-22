@@ -35,6 +35,9 @@ type Column struct {
 	Equals func(value any) (string, bool)
 	// Among is Equals for a list of values, "is one of these", nil where Equals is asked for each.
 	Among func(values []any) (string, bool)
+	// Truth is the value as a boolean, for a comparison with one, where text that says true or false is as good as one.
+	// Without it such text is compared with the words.
+	Truth string
 	// FilterOnly: the key filters and cannot be selected.
 	FilterOnly bool
 }
@@ -122,6 +125,11 @@ func (c Column) Numbered() string {
 		return fmt.Sprintf("cast(%s as double)", c.SQL)
 	}
 	return c.SQL
+}
+
+// Truth reads a text as ClickHouse reads one for a boolean, NULL where it says neither.
+func Truth(sql string) string {
+	return fmt.Sprintf("case when lower(%[1]s) in ('true', '1', 't', 'yes', 'y', 'on', 'enable', 'enabled') then true when lower(%[1]s) in ('false', '0', 'f', 'no', 'n', 'off', 'disable', 'disabled') then false end", sql)
 }
 
 // Attributes is a set of attributes in its four maps: log_attributes, resource_attributes and so on.

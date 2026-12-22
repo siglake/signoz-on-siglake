@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strings"
 
 	"github.com/SigNoz/signoz/pkg/errors"
@@ -80,7 +81,13 @@ func Identifier(name string, bytes int) sqlgen.Column {
 }
 
 // Source is the logs table to SigNoz's field resolution.
-type Source struct{}
+type Source struct {
+	// Unread are the names in a filter that SigNoz would guess to be paths into the bodies, if it knows them from nowhere.
+	Unread map[string]bool
+}
+
+// unread is said of one that it knows from nowhere. SigNoz, which can read JSON, looks there too.
+const unread = "a name that no record was found to have is not looked for inside the JSON of a log's body on Siglake"
 
 var _ sqlgen.Source = Source{}
 
@@ -118,9 +125,20 @@ func (Source) Column(_ qbtypes.QueryInfo, key *telemetrytypes.TelemetryFieldKey)
 func (Source) Traits() qbtypes.Traits { return logstelemetryschema.NewStorage().Traits() }
 
 // Fallback is what SigNoz takes for a name that no record was found to have; its own rules, which are about names
-// and not about ClickHouse.
-func (Source) Fallback(ctx context.Context, q qbtypes.QueryInfo, key *telemetrytypes.TelemetryFieldKey, op qbtypes.FilterOperator, value any) ([]*telemetrytypes.LogicalField, error) {
-	return logstelemetryschema.NewStorage().Fallback(ctx, q, key, op, value)
+// and not about ClickHouse. Its last guess is a path into the body, which cannot be read here: a guess is passed over,
+// where a path that was asked for by name is refused.
+func (s Source) Fallback(ctx context.Context, q qbtypes.QueryInfo, key *telemetrytypes.TelemetryFieldKey, op qbtypes.FilterOperator, value any) ([]*telemetrytypes.LogicalField, error) {
+	guesses, err := logstelemetryschema.NewStorage().Fallback(ctx, q, key, op, value)
+	if err != nil || key.FieldContext == telemetrytypes.FieldContextBody {
+		return guesses, err
+	}
+	return slices.DeleteFunc(guesses, func(guess *telemetrytypes.LogicalField) bool {
+		body := !guess.IsFamily() && guess.Single().FieldContext == telemetrytypes.FieldContextBody
+		if body && op != qbtypes.FilterOperatorUnknown && s.Unread != nil {
+			s.Unread[key.Name] = true
+		}
+		return body
+	}), nil
 }
 
 func isBody(key *telemetrytypes.TelemetryFieldKey) bool {

@@ -79,6 +79,24 @@ func TestConditions(t *testing.T) {
 	}
 }
 
+// A label of a metric reads as the empty text where it is absent, but is asked for in the map itself, which gives NULL.
+func TestNegatedTermOfAColumnWithItsOwnEquals(t *testing.T) {
+	label := Column{Kind: Text, SQL: "coalesce(a['room'], '')", Always: true, Equals: func(any) (string, bool) { return "a['room'] = 'r1'", true }}
+	sql, err := Condition(label, qbtypes.FilterOperatorEqual, "r1", true)
+	require.NoError(t, err)
+	assert.Equal(t, "coalesce(a['room'] = 'r1', false)", sql)
+	sql, err = Condition(label, qbtypes.FilterOperatorEqual, "r1", false)
+	require.NoError(t, err)
+	assert.Equal(t, "a['room'] = 'r1'", sql)
+}
+
+// A label's text that says yes or no is a boolean beside one, and one that says neither is nothing.
+func TestTruthOfAText(t *testing.T) {
+	sql, err := Condition(Column{Kind: Text, SQL: "l", Truth: Truth("l"), Always: true}, qbtypes.FilterOperatorIn, []any{true, false}, false)
+	require.NoError(t, err)
+	assert.Equal(t, "("+Truth("l")+" = true or "+Truth("l")+" = false)", sql)
+}
+
 func TestGroupsNamed(t *testing.T) {
 	keys := []groupKey{{Selected: Selected{SQL: "a"}}, {Selected: Selected{SQL: "b"}}}
 	assert.Equal(t, "false", amongst(keys, nil))

@@ -25,6 +25,8 @@ type Grouped struct {
 	Options FilterOptions
 	// From is the table, or a subquery in parentheses.
 	From string
+	// Whole is From where the leading groups are looked for, when the rows of From are made for each step.
+	Whole string
 	// Where are conditions beside the filter and the time.
 	Where []string
 	// Start and End are nanoseconds, End itself left out. 0 is no bound.
@@ -40,6 +42,8 @@ type Grouped struct {
 	// Heatmap is the field whose value falls into buckets, nil for the other kinds.
 	Heatmap       *telemetrytypes.TelemetryFieldKey
 	BucketOptions *qbtypes.BucketOptions
+	// Made are the groups and the results where From has columns for them, in place of what GroupBy and Aggregations say.
+	Made func(rateInterval uint64) (groups []Selected, results []string)
 }
 
 type Aggregation struct{ Expression, Alias string }
@@ -149,6 +153,15 @@ type groupedSQL struct {
 func (g *Grouped) parts(ctx context.Context, rateInterval uint64) (groupedSQL, error) {
 	var p groupedSQL
 	var err error
+	if g.Made != nil {
+		var groups []Selected
+		groups, p.results = g.Made(rateInterval)
+		for i, group := range groups {
+			p.keys = append(p.keys, groupKey{group, fmt.Sprintf("__GROUP_BY_KEY_%d_%s", i, g.GroupBy[i].Name)})
+		}
+		p.conds, p.filter, err = g.conditions(ctx)
+		return p, err
+	}
 	if p.keys, err = g.keys(ctx, &p.warnings); err != nil {
 		return p, err
 	}
@@ -319,6 +332,9 @@ func (g *Grouped) Series(ctx context.Context) (*qbtypes.Statement, Filter, error
 // leading is the condition that a row is of a group that leads the table of the same question.
 func (g *Grouped) leading(ctx context.Context, p groupedSQL) (string, error) {
 	whole := *g
+	if g.Whole != "" {
+		whole.From = g.Whole
+	}
 	lead, err := whole.parts(ctx, (g.End-g.Start)/querybuilder.NsToSeconds)
 	if err != nil {
 		return "", err

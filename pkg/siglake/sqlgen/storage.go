@@ -41,7 +41,10 @@ func (s *storage) Read(_ context.Context, q qbtypes.QueryInfo, key *telemetrytyp
 		return qbtypes.Read{}, err
 	}
 	read := qbtypes.Read{SQL: c.SQL, Presence: c.Exists(), Absence: c.Lacks(), WhenAbsent: qbtypes.AbsentIsNull, FilterOnly: c.FilterOnly}
-	if c.Always {
+	switch {
+	case c.Always && c.Held != "" && c.Held != "true":
+		read.WhenAbsent = qbtypes.AbsentIsValue
+	case c.Always:
 		read.WhenAbsent = qbtypes.AlwaysPresent
 	}
 	return read, nil
@@ -102,12 +105,39 @@ type FilterOptions struct {
 	FullTextColumn *telemetrytypes.TelemetryFieldKey
 	Variables      map[string]qbtypes.VariableItem
 	Logger         *slog.Logger
+	// Terms are the terms of the filter that are made a condition, all of them by default.
+	Terms Terms
+}
+
+// Terms says which of a filter's terms are read. A question about whole traces has those on a span's resource hold for
+// every span that it looks at, and the others for one span of the trace. SigNoz parts them by asking its table of
+// resources first, and an expression with an OR in it is not parted: its other terms are then all of them.
+type Terms int
+
+const (
+	AllTerms Terms = iota
+	ResourceTerms
+	OtherTerms
+)
+
+// ofResource is a source that reads nothing but the terms on a resource, as SigNoz's table of resources does.
+type ofResource struct{ Source }
+
+func (ofResource) Traits() qbtypes.Traits {
+	return qbtypes.Traits{Split: qbtypes.FingerprintOfSplit, UnknownKey: qbtypes.IgnoreUnknownKey}
+}
+
+func (ofResource) Fallback(context.Context, qbtypes.QueryInfo, *telemetrytypes.TelemetryFieldKey, qbtypes.FilterOperator, any) ([]*telemetrytypes.LogicalField, error) {
+	return nil, nil
 }
 
 // Where makes a filter expression a condition, through SigNoz's own grammar, visitor and field resolution.
 func Where(ctx context.Context, source Source, expression string, options FilterOptions) (Filter, error) {
 	if expression == "" {
 		return Filter{}, nil
+	}
+	if options.Terms == ResourceTerms {
+		source = ofResource{source}
 	}
 	s := &storage{Source: source, twoValued: negatesTerms(expression)}
 	prepared, err := querybuilder.PrepareWhereClause(expression, querybuilder.FilterExprVisitorOpts{
@@ -118,6 +148,9 @@ func Where(ctx context.Context, source Source, expression string, options Filter
 		FieldKeys:      options.Keys,
 		FullTextColumn: options.FullTextColumn,
 		Variables:      options.Variables,
+
+		SkipFullTextFilter: options.Terms == ResourceTerms,
+		SkipResourceFilter: options.Terms == OtherTerms,
 	})
 	if s.refused != nil {
 		return Filter{}, s.refused

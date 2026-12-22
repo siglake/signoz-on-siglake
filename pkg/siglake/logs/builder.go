@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"log/slog"
+	"slices"
 
 	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/factory"
@@ -21,12 +22,14 @@ type builder struct {
 	store    store.Store
 	metadata telemetrytypes.MetadataStore
 	flagger  flagger.Flagger
+	// searched is how many records a search of all their parts may look through.
+	searched int64
 }
 
 var _ qbtypes.StatementBuilder[qbtypes.LogAggregation] = (*builder)(nil)
 
-func NewStatementBuilder(settings factory.ProviderSettings, asks store.Store, metadata telemetrytypes.MetadataStore, fl flagger.Flagger) qbtypes.StatementBuilder[qbtypes.LogAggregation] {
-	return &builder{logger: factory.NewScopedProviderSettings(settings, "github.com/SigNoz/signoz/pkg/siglake/logs").Logger(), store: asks, metadata: metadata, flagger: fl}
+func NewStatementBuilder(settings factory.ProviderSettings, asks store.Store, metadata telemetrytypes.MetadataStore, fl flagger.Flagger, searched int64) qbtypes.StatementBuilder[qbtypes.LogAggregation] {
+	return &builder{logger: factory.NewScopedProviderSettings(settings, "github.com/SigNoz/signoz/pkg/siglake/logs").Logger(), store: asks, metadata: metadata, flagger: fl, searched: searched}
 }
 
 func (b *builder) Build(
@@ -50,11 +53,12 @@ func (b *builder) Build(
 
 	var statement *qbtypes.Statement
 	var filter sqlgen.Filter
+	source := Source{Unread: map[string]bool{}}
 	switch requestType {
 	case qbtypes.RequestTypeRaw, qbtypes.RequestTypeRawStream:
-		statement, filter, err = b.list(ctx, query, start, end, options)
+		statement, filter, err = b.list(ctx, source, query, start, end, options)
 	case qbtypes.RequestTypeTimeSeries, qbtypes.RequestTypeScalar, qbtypes.RequestTypeHeatmap, qbtypes.RequestTypeDistribution:
-		statement, filter, err = b.grouped(ctx, query, start, end, requestType, options)
+		statement, filter, err = b.grouped(ctx, source, query, start, end, requestType, options)
 	default:
 		return nil, errors.NewInvalidInputf(errors.CodeInvalidInput, "unsupported request type: %s", requestType)
 	}
@@ -62,7 +66,16 @@ func (b *builder) Build(
 		return nil, err
 	}
 	if filter.SearchesAll {
+		if err := sqlgen.SearchedRows(ctx, b.store, source, b.store.Table("logs"), start, end, query.Filter.Expression, options, b.searched); err != nil {
+			return nil, err
+		}
 		statement.Warnings = append(statement.Warnings, querybuilder.SearchWarning)
+	}
+	for name := range source.Unread {
+		if slices.Contains(statement.Warnings, querybuilder.NewKeyNotFoundWarning(name)) {
+			statement.Warnings = append(statement.Warnings, unread)
+			break
+		}
 	}
 	return statement, nil
 }
@@ -132,14 +145,14 @@ func columnKey(key *telemetrytypes.TelemetryFieldKey) *telemetrytypes.TelemetryF
 	return telemetrytypes.NewTelemetryFieldKey(key.Name, telemetrytypes.FieldContextLog, key.FieldDataType)
 }
 
-func (b *builder) grouped(ctx context.Context, query qbtypes.QueryBuilderQuery[qbtypes.LogAggregation], start, end uint64, requestType qbtypes.RequestType, options sqlgen.FilterOptions) (*qbtypes.Statement, sqlgen.Filter, error) {
-	g := &sqlgen.Grouped{Source: Source{}, Asker: b.store, Options: options, From: b.store.Table("logs"), Start: start, End: end, StepSeconds: int64(query.StepInterval.Seconds())}
+func (b *builder) grouped(ctx context.Context, source Source, query qbtypes.QueryBuilderQuery[qbtypes.LogAggregation], start, end uint64, requestType qbtypes.RequestType, options sqlgen.FilterOptions) (*qbtypes.Statement, sqlgen.Filter, error) {
+	g := &sqlgen.Grouped{Source: source, Asker: b.store, Options: options, From: b.store.Table("logs"), Start: start, End: end, StepSeconds: int64(query.StepInterval.Seconds())}
 	if requestType == qbtypes.RequestTypeHeatmap || requestType == qbtypes.RequestTypeDistribution {
 		field, counted, err := qbtypes.HeatmapCountQuery(query)
 		if err != nil {
 			return nil, sqlgen.Filter{}, err
 		}
-		absent, err := sqlgen.MayBeAbsent(ctx, Source{}, options.Query, columnKey(field), options.Keys)
+		absent, err := sqlgen.MayBeAbsent(ctx, source, options.Query, columnKey(field), options.Keys)
 		if err != nil {
 			return nil, sqlgen.Filter{}, err
 		}
@@ -188,8 +201,8 @@ var recordColumns, recordShape = func() ([]string, []sqlgen.Out) {
 	return selects, shape
 }()
 
-func (b *builder) list(ctx context.Context, query qbtypes.QueryBuilderQuery[qbtypes.LogAggregation], start, end uint64, options sqlgen.FilterOptions) (*qbtypes.Statement, sqlgen.Filter, error) {
-	list := sqlgen.List{Source: Source{}, Asker: b.store, Options: options, From: b.store.Table("logs"), Start: start, End: end, Selects: recordColumns, Shape: recordShape, Limit: query.Limit, Offset: query.Offset}
+func (b *builder) list(ctx context.Context, source Source, query qbtypes.QueryBuilderQuery[qbtypes.LogAggregation], start, end uint64, options sqlgen.FilterOptions) (*qbtypes.Statement, sqlgen.Filter, error) {
+	list := sqlgen.List{Source: source, Asker: b.store, Options: options, From: b.store.Table("logs"), Start: start, End: end, Selects: recordColumns, Shape: recordShape, Limit: query.Limit, Offset: query.Offset}
 	if len(query.SelectFields) > 0 {
 		list.Selects, list.Shape = recordColumns[:2], recordShape[:2]
 		for i := range query.SelectFields {
