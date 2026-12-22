@@ -295,6 +295,18 @@ func (labels) Fallback(context.Context, qbtypes.QueryInfo, *telemetrytypes.Telem
 
 func (labels) Traits() qbtypes.Traits { return qbtypes.Traits{UnknownKey: qbtypes.IgnoreUnknownKey} }
 
+// firstOf is the first of some texts that is not empty.
+func firstOf(reads []string) string {
+	if len(reads) == 1 {
+		return reads[0]
+	}
+	some := make([]string, len(reads))
+	for i, read := range reads {
+		some[i] = "nullif(" + read + ", '')"
+	}
+	return "coalesce(" + strings.Join(some, ", ") + ")"
+}
+
 // related are the values that a field has in the records that a filter leaves.
 func (m *metadata) related(ctx context.Context, orgID valuer.UUID, selector *telemetrytypes.FieldValueSelector) ([]string, bool, error) {
 	if selector.ExistingQuery == "" {
@@ -334,6 +346,7 @@ func (m *metadata) related(ctx context.Context, orgID valuer.UUID, selector *tel
 
 	// The first spelling that has a value, and of each the resource's before the record's own.
 	var reads []string
+	within := map[telemetrytypes.FieldContext][]string{}
 	names := telemetrymetadata.Spellings(ctx, orgID, m.flagger, selector.Signal, selector)
 	holds, err := from.holds(ctx, start, names)
 	if err != nil {
@@ -350,7 +363,8 @@ func (m *metadata) related(ctx context.Context, orgID valuer.UUID, selector *tel
 					continue
 				}
 				if context == telemetrytypes.FieldContextAttribute {
-					reads = append(reads, from.own.Text(name).SQL)
+					read := from.own.Text(name).SQL
+					reads, within[context] = append(reads, read), append(within[context], read)
 					continue
 				}
 			}
@@ -358,26 +372,23 @@ func (m *metadata) related(ctx context.Context, orgID valuer.UUID, selector *tel
 			if err != nil {
 				return nil, false, err
 			}
-			reads = append(reads, c.SQL)
+			reads, within[context] = append(reads, c.SQL), append(within[context], c.SQL)
 		}
 	}
 	if len(reads) == 0 {
 		return nil, true, nil
 	}
-	value := reads[0]
-	if len(reads) > 1 {
-		for i := range reads {
-			reads[i] = "nullif(" + reads[i] + ", '')"
-		}
-		value = "coalesce(" + strings.Join(reads, ", ") + ")"
-	}
+	value := firstOf(reads)
 
 	conds := append(since(start, selector.EndUnixMilli), value+" <> ''", fmt.Sprintf("octet_length(%s) <= %d", value, longest))
 	if selector.Value != "" {
-		// A row counts where any of its spellings and places has the text, though the first is what is shown.
+		// A row counts where what it says in either place has the text, though the resource's is what is shown. In one
+		// place it says its first spelling: a later one that has the text is not what the row reads as.
 		var ways []string
-		for _, read := range reads {
-			ways = append(ways, read+" ilike "+sqlgen.Str("%"+sqlgen.LikeText(selector.Value)+"%"))
+		for _, context := range []telemetrytypes.FieldContext{telemetrytypes.FieldContextResource, telemetrytypes.FieldContextAttribute} {
+			if len(within[context]) > 0 {
+				ways = append(ways, firstOf(within[context])+" ilike "+sqlgen.Str("%"+sqlgen.LikeText(selector.Value)+"%"))
+			}
 		}
 		conds = append(conds, "("+strings.Join(ways, " or ")+")")
 	}
