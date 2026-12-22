@@ -10,10 +10,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SigNoz/signoz/pkg/flagger"
 	"github.com/SigNoz/signoz/pkg/query-service/constants"
 	"github.com/SigNoz/signoz/pkg/query-service/model"
+	"github.com/SigNoz/signoz/pkg/semconv"
 	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	"github.com/SigNoz/signoz/pkg/siglake/traces"
+	"github.com/SigNoz/signoz/pkg/types/featuretypes"
+	"github.com/SigNoz/signoz/pkg/types/telemetrytypes"
+	"github.com/SigNoz/signoz/pkg/valuer"
 )
 
 // SigNoz's collector writes a row for each exception it finds among the events of a span. Here they are found among
@@ -40,8 +45,8 @@ func groupOf(service, kind, said string) string {
 }
 
 // tagsOf are the conditions of the tags of the exceptions' page: on the resource, which is all that SigNoz keeps with
-// an exception.
-func tagsOf(tags []model.TagQueryParam) ([]string, *model.ApiError) {
+// an exception. With families an attribute of several names is one: the first of them that has a value.
+func tagsOf(tags []model.TagQueryParam, families bool) ([]string, *model.ApiError) {
 	var conds []string
 	for _, tag := range tags {
 		if len(tag.StringValues) == 0 && len(tag.NumberValues) == 0 && len(tag.BoolValues) == 0 {
@@ -50,8 +55,20 @@ func tagsOf(tags []model.TagQueryParam) ([]string, *model.ApiError) {
 		if tag.TagType != model.ResourceAttributeTagType || len(tag.StringValues) == 0 {
 			return nil, refused("exceptions by something else than an attribute of the resource")
 		}
-		attribute := sqlgen.Attributes("resource_attributes").Any(tag.Key)
-		text := "coalesce(" + attribute.Texted() + ", '')"
+		names := []string{tag.Key}
+		if families {
+			names = semconv.Members(semconv.KindAttribute, telemetrytypes.FieldKeySelector{Name: tag.Key, Signal: telemetrytypes.SignalTraces, FieldContext: telemetrytypes.FieldContextResource})
+		}
+		family := len(names) > 1
+		values, there := make([]string, len(names)), make([]string, len(names))
+		for i, name := range names {
+			attribute := sqlgen.Attributes("resource_attributes").Any(name)
+			values[i], there[i] = attribute.Texted(), attribute.Exists()
+			if family {
+				values[i] = "nullif(" + values[i] + ", '')"
+			}
+		}
+		text := "coalesce(" + strings.Join(values, ", ") + ", '')"
 		each := make([]string, len(tag.StringValues))
 		negated := false
 		for i, value := range tag.StringValues {
@@ -60,7 +77,12 @@ func tagsOf(tags []model.TagQueryParam) ([]string, *model.ApiError) {
 				each[i] = fmt.Sprintf("%s = %s", text, sqlgen.Str(value))
 				negated = tag.Operator == model.NotInOperator
 			case model.NotEqualOperator:
-				each[i] = fmt.Sprintf("%s <> %s", text, sqlgen.Str(value))
+				// SigNoz has none of the values for a family, and not all of them for a single name.
+				if negated = family; family {
+					each[i] = fmt.Sprintf("%s = %s", text, sqlgen.Str(value))
+				} else {
+					each[i] = fmt.Sprintf("%s <> %s", text, sqlgen.Str(value))
+				}
 			case model.LessThanOperator, model.GreaterThanOperator, model.LessThanEqualOperator, model.GreaterThanEqualOperator:
 				sign := map[model.Operator]string{model.LessThanOperator: "<", model.GreaterThanOperator: ">", model.LessThanEqualOperator: "<=", model.GreaterThanEqualOperator: ">="}[tag.Operator]
 				each[i] = fmt.Sprintf("%s %s %s", text, sign, sqlgen.Str(value))
@@ -69,7 +91,7 @@ func tagsOf(tags []model.TagQueryParam) ([]string, *model.ApiError) {
 				each[i] = fmt.Sprintf("%s ilike %s", text, sqlgen.Str("%"+value+"%"))
 				negated = tag.Operator == model.NotContainsOperator || tag.Operator == model.NotStartsWithOperator
 			case model.ExistsOperator, model.NotExistsOperator:
-				each[i] = attribute.Exists()
+				each[i] = strings.Join(there, " or ")
 				negated = tag.Operator == model.NotExistsOperator
 			default:
 				return nil, failed(fmt.Errorf("filter operator %s not supported", tag.Operator))
@@ -84,8 +106,8 @@ func tagsOf(tags []model.TagQueryParam) ([]string, *model.ApiError) {
 	return conds, nil
 }
 
-func (r *reader) found(start, end time.Time, service, kind string, tags []model.TagQueryParam) (string, *model.ApiError) {
-	conds, apiErr := tagsOf(tags)
+func (r *reader) found(ctx context.Context, orgID valuer.UUID, start, end time.Time, service, kind string, tags []model.TagQueryParam) (string, *model.ApiError) {
+	conds, apiErr := tagsOf(tags, r.flagger.BooleanOrEmpty(ctx, flagger.FeatureResolveSemconvFamilies, featuretypes.NewFlaggerEvaluationContext(orgID)))
 	if apiErr != nil {
 		return "", apiErr
 	}
@@ -103,8 +125,8 @@ func (r *reader) found(start, end time.Time, service, kind string, tags []model.
 	return from, nil
 }
 
-func (r *reader) ListErrors(ctx context.Context, params *model.ListErrorsParams) (*[]model.Error, *model.ApiError) {
-	from, apiErr := r.found(*params.Start, *params.End, params.ServiceName, params.ExceptionType, params.Tags)
+func (r *reader) ListErrors(ctx context.Context, orgID valuer.UUID, params *model.ListErrorsParams) (*[]model.Error, *model.ApiError) {
+	from, apiErr := r.found(ctx, orgID, *params.Start, *params.End, params.ServiceName, params.ExceptionType, params.Tags)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -146,8 +168,8 @@ func (r *reader) ListErrors(ctx context.Context, params *model.ListErrorsParams)
 	return &groups, nil
 }
 
-func (r *reader) CountErrors(ctx context.Context, params *model.CountErrorsParams) (uint64, *model.ApiError) {
-	from, apiErr := r.found(*params.Start, *params.End, params.ServiceName, params.ExceptionType, params.Tags)
+func (r *reader) CountErrors(ctx context.Context, orgID valuer.UUID, params *model.CountErrorsParams) (uint64, *model.ApiError) {
+	from, apiErr := r.found(ctx, orgID, *params.Start, *params.End, params.ServiceName, params.ExceptionType, params.Tags)
 	if apiErr != nil {
 		return 0, apiErr
 	}

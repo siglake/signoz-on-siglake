@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	chparser "github.com/AfterShip/clickhouse-sql-parser/parser"
 	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/factory"
 	"github.com/SigNoz/signoz/pkg/flagger"
@@ -418,7 +417,7 @@ func (b *inSiglake) ids(ctx context.Context, sql string) ([]any, error) {
 
 // ofTraces aggregates over traces: a row for each trace, or for each trace, step and group, and the aggregations over
 // these.
-func (b *inSiglake) ofTraces(ctx context.Context, orgID valuer.UUID, start, end uint64, requestType qbtypes.RequestType, query traceQuery, variables map[string]qbtypes.VariableItem, aggregations []traceAggregation) (*qbtypes.Statement, error) {
+func (b *inSiglake) ofTraces(ctx context.Context, orgID valuer.UUID, start, end uint64, requestType qbtypes.RequestType, query traceQuery, variables map[string]qbtypes.VariableItem, aggregations []querybuilder.TraceAggregationExpr) (*qbtypes.Statement, error) {
 	s, err := b.scoped(ctx, orgID, start, end, query, variables)
 	if err != nil {
 		return nil, err
@@ -448,7 +447,7 @@ func (b *inSiglake) ofTraces(ctx context.Context, orgID valuer.UUID, start, end 
 	}
 	used := map[string]struct{}{}
 	for _, aggregation := range aggregations {
-		for name := range aggregation.used {
+		for name := range aggregation.Used {
 			used[name] = struct{}{}
 		}
 	}
@@ -459,9 +458,16 @@ func (b *inSiglake) ofTraces(ctx context.Context, orgID valuer.UUID, start, end 
 	if err != nil {
 		return nil, err
 	}
-	results := make([]overTraces, len(aggregations))
+	results := make([]func(rateInterval uint64) string, len(aggregations))
 	for i := range query.Aggregations {
-		if results[i], err = aggregateTraces(query.Aggregations[i].Expression, b.orderableColumnSet(), nullable); err != nil {
+		// classifyAggregations has let these pass, each column a trace's.
+		results[i], err = sqlgen.AggregateColumns(query.Aggregations[i].Expression, func(name string) sqlgen.Selected {
+			if name == "trace_id" {
+				return sqlgen.Selected{SQL: name}
+			}
+			return sqlgen.Selected{SQL: fmt.Sprintf("cast(%s as double)", sqlgen.Ident(name)), Nullable: nullable[name]}
+		})
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -478,17 +484,17 @@ func (b *inSiglake) ofTraces(ctx context.Context, orgID valuer.UUID, start, end 
 
 	g := &sqlgen.Grouped{
 		Asker: b.asks, From: rows(), Start: querybuilder.ToNanoSecs(start), End: querybuilder.ToNanoSecs(end),
-		GroupBy: query.GroupBy, Order: query.Order, Limit: query.Limit, Offset: query.Offset, StepSeconds: int64(query.StepInterval.Seconds()),
+		GroupBy: query.GroupBy, Order: query.ResolvedOrder(), Limit: query.Limit, Offset: query.Offset, StepSeconds: int64(query.StepInterval.Seconds()),
 		Made: func(rateInterval uint64) ([]sqlgen.Selected, []string) {
 			made := make([]string, len(results))
 			for i, result := range results {
-				made[i] = result.calls.Written(result.expression, max(rateInterval, 1))
+				made[i] = result(max(rateInterval, 1))
 			}
 			return groups, made
 		},
 	}
 	for _, aggregation := range query.Aggregations {
-		g.Aggregations = append(g.Aggregations, sqlgen.Aggregation{Expression: aggregation.Expression, Alias: aggregation.Alias})
+		g.Aggregations = append(g.Aggregations, sqlgen.Aggregation{Expression: aggregation.Expression})
 	}
 	if query.Having != nil && strings.TrimSpace(query.Having.Expression) != "" {
 		if g.Having, err = querybuilder.NewHavingExpressionRewriter().RewriteForTraces(query.Having.Expression, query.Aggregations); err != nil {
@@ -507,97 +513,4 @@ func (b *inSiglake) ofTraces(ctx context.Context, orgID valuer.UUID, start, end 
 	}
 	statement.Warnings, statement.WarningsDocURL = s.warnings, s.url
 	return statement, nil
-}
-
-// overTraces is an aggregation over the columns of traces, with its calls taken out.
-type overTraces struct {
-	expression string
-	calls      *sqlgen.Calls
-}
-
-// aggregateTraces writes an aggregation that classifyAggregations has let pass.
-func aggregateTraces(expression string, columns map[string]struct{}, nullable map[string]bool) (overTraces, error) {
-	statements, err := chparser.NewParser("SELECT " + expression).ParseStmts()
-	if err != nil {
-		return overTraces{}, errors.WrapInvalidInputf(err, errors.CodeInvalidInput, "failed to parse aggregation expression %q", expression)
-	}
-	item := statements[0].(*chparser.SelectQuery).SelectItems[0]
-	v := &overTracesVisitor{traceAggVisitor: traceAggVisitor{traceCols: columns, used: map[string]struct{}{}}, nullable: nullable}
-	if err := item.Accept(v); err != nil {
-		return overTraces{}, err
-	}
-	return overTraces{chparser.Format(item), &v.calls}, nil
-}
-
-// overTracesVisitor is traceAggVisitor with a mark in the place of each column, and each call written as DataFusion has it.
-type overTracesVisitor struct {
-	traceAggVisitor
-	nullable map[string]bool
-	calls    sqlgen.Calls
-	columns  []string
-}
-
-func (v *overTracesVisitor) mark(column string) string {
-	v.columns = append(v.columns, column)
-	return fmt.Sprintf("siglake_column_%d_", len(v.columns)-1)
-}
-
-func (v *overTracesVisitor) VisitPath(p *chparser.Path) error {
-	if err := v.traceAggVisitor.VisitPath(p); err != nil || len(p.Fields) != 1 {
-		return err
-	}
-	p.Fields[0].Name = v.mark(p.Fields[0].Name)
-	return nil
-}
-
-func (v *overTracesVisitor) VisitIdent(i *chparser.Ident) error {
-	before := i.Name
-	if err := v.traceAggVisitor.VisitIdent(i); err != nil || i.Name == before {
-		return err
-	}
-	i.Name, i.QuoteType = v.mark(i.Name), chparser.Unquoted
-	return nil
-}
-
-func (v *overTracesVisitor) VisitFunctionExpr(fn *chparser.FunctionExpr) error {
-	name := strings.ToLower(fn.Name.Name)
-	function, ok := querybuilder.AggreFuncMap[valuer.NewString(name)]
-	if !ok || function.FuncCombinator {
-		return errors.NewInvalidInputf(errors.CodeInvalidInput, "unrecognized function: %s", name)
-	}
-	var values []sqlgen.Selected
-	if fn.Params != nil && fn.Params.Items != nil {
-		if fn.Params.Items.HasDistinct && name == "count" {
-			function = querybuilder.AggrFuncCountDistinct
-		}
-		for _, item := range fn.Params.Items.Items {
-			text := chparser.Format(item)
-			if text == "*" {
-				continue
-			}
-			value := sqlgen.Selected{SQL: text}
-			for i := len(v.columns) - 1; i >= 0; i-- {
-				mark := fmt.Sprintf("siglake_column_%d_", i)
-				if !strings.Contains(value.SQL, mark) {
-					continue
-				}
-				read := "trace_id"
-				if v.columns[i] != "trace_id" {
-					read = fmt.Sprintf("cast(%s as double)", sqlgen.Ident(v.columns[i]))
-				}
-				value.SQL = strings.ReplaceAll(value.SQL, mark, read)
-				value.Nullable = value.Nullable || v.nullable[v.columns[i]]
-			}
-			values = append(values, value)
-		}
-	}
-	if len(values) == 0 && function.Numeric {
-		return errors.NewInvalidInputf(errors.CodeInvalidInput, "invalid number of arguments for %q: 0", name)
-	}
-	sql, err := sqlgen.Call(name, function, values, "")
-	if err != nil {
-		return err
-	}
-	v.calls.Put(fn, sql, function.Rate)
-	return nil
 }

@@ -162,7 +162,7 @@ func (b *builder) grouped(ctx context.Context, source Source, query qbtypes.Quer
 		query, g.Heatmap, g.BucketOptions = counted, columnKey(field), counted.BucketOptions
 	}
 	for _, aggregation := range query.Aggregations {
-		g.Aggregations = append(g.Aggregations, sqlgen.Aggregation{Expression: aggregation.Expression, Alias: aggregation.Alias})
+		g.Aggregations = append(g.Aggregations, sqlgen.Aggregation{Expression: aggregation.Expression})
 	}
 	for _, by := range query.GroupBy {
 		g.GroupBy = append(g.GroupBy, qbtypes.GroupByKey{TelemetryFieldKey: *columnKey(&by.TelemetryFieldKey)})
@@ -177,7 +177,7 @@ func (b *builder) grouped(ctx context.Context, source Source, query qbtypes.Quer
 		}
 		g.Having = having
 	}
-	g.Order, g.Limit, g.Offset = query.Order, query.Limit, query.Offset
+	g.Order, g.Limit, g.Offset = query.ResolvedOrder(), query.Limit, query.Offset
 	if requestType == qbtypes.RequestTypeScalar {
 		return g.Table(ctx)
 	}

@@ -210,7 +210,7 @@ func grouped(ctx context.Context, g *sqlgen.Grouped, query query, requestType qb
 		query, g.Heatmap, g.BucketOptions = counted, field, counted.BucketOptions
 	}
 	for _, aggregation := range query.Aggregations {
-		asked := sqlgen.Aggregation{Expression: aggregation.Expression, Alias: aggregation.Alias}
+		asked := sqlgen.Aggregation{Expression: aggregation.Expression}
 		if requestType == qbtypes.RequestTypeScalar {
 			moment, err := momentOf(aggregation.Expression, g.Start)
 			if err != nil {
@@ -228,7 +228,7 @@ func grouped(ctx context.Context, g *sqlgen.Grouped, query query, requestType qb
 		g.Having = having
 	}
 	g.GroupBy, g.Filter = query.GroupBy, expression(query.Filter)
-	g.Order, g.Limit, g.Offset = query.Order, query.Limit, query.Offset
+	g.Order, g.Limit, g.Offset = query.ResolvedOrder(), query.Limit, query.Offset
 	if requestType == qbtypes.RequestTypeScalar {
 		return g.Table(ctx)
 	}

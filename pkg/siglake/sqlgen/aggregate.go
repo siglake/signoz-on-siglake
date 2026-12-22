@@ -21,66 +21,88 @@ type Aggregated struct {
 // Aggregate makes an aggregation expression of SigNoz's (`count()`, `p99(duration_nano)`, `sumIf(bytes, x = 1) / 60`)
 // DataFusion's SQL. rateInterval is the seconds that rate() divides by.
 func Aggregate(ctx context.Context, source Source, expression string, rateInterval uint64, options FilterOptions) (Aggregated, error) {
-	arguments := map[string]string{}
-	statements, err := chparser.NewParser("SELECT " + querybuilder.AggregationArguments(expression, arguments)).ParseStmts()
-	if err != nil {
-		return Aggregated{}, errors.WrapInvalidInputf(err, errors.CodeInvalidInput, "failed to parse aggregation expression %q", expression)
+	v := &aggregates{}
+	v.column = func(key *telemetrytypes.TelemetryFieldKey, wanted telemetrytypes.FieldDataType) (Selected, error) {
+		return Select(ctx, source, options.Query, key, wanted, options.Keys)
 	}
-	if len(statements) == 0 {
-		return Aggregated{}, errors.NewInternalf(errors.CodeInternal, "no statements found for %q", expression)
+	v.predicate = func(name, text string) (string, error) {
+		where, err := Where(ctx, source, text, options)
+		if err != nil {
+			return "", err
+		}
+		if where.SearchesAll {
+			return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "function `search` is not supported inside an aggregation").WithSuggestions("use `search` in the filter")
+		}
+		v.warnings = append(v.warnings, where.Warnings...)
+		if where.SQL == "" {
+			return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "invalid predicate argument for %q: %q", name, text)
+		}
+		return where.SQL, nil
 	}
-	query, ok := statements[0].(*chparser.SelectQuery)
-	if !ok || len(query.SelectItems) == 0 {
-		return Aggregated{}, errors.NewInternalf(errors.CodeInternal, "no SELECT items for %q", expression)
-	}
-	v := &aggregates{ctx: ctx, source: source, options: options, arguments: arguments}
-	if err := query.SelectItems[0].Accept(v); err != nil {
+	if err := v.read(expression); err != nil {
 		return Aggregated{}, err
 	}
-	return Aggregated{SQL: v.Written(chparser.Format(query.SelectItems[0]), rateInterval), Warnings: v.warnings}, nil
+	return Aggregated{SQL: v.written(rateInterval), Warnings: v.warnings}, nil
 }
 
-// Calls are the aggregations of an expression. Each has a name in its place there until the whole is written.
-type Calls struct {
-	made []call
-	rate bool
+// AggregateColumns is Aggregate over rows whose columns are known. It gives the SQL for a rate interval.
+func AggregateColumns(expression string, column func(name string) Selected) (func(rateInterval uint64) string, error) {
+	v := &aggregates{
+		column: func(key *telemetrytypes.TelemetryFieldKey, _ telemetrytypes.FieldDataType) (Selected, error) {
+			return column(key.Name), nil
+		},
+		predicate: func(name, _ string) (string, error) { return "", Unsupportedf("the aggregation %q over columns", name) },
+	}
+	if err := v.read(expression); err != nil {
+		return nil, err
+	}
+	return v.written, nil
 }
 
 type call struct{ name, sql string }
 
-// Put takes a call out of its expression.
-func (c *Calls) Put(fn *chparser.FunctionExpr, sql string, rate bool) {
-	made := call{name: fmt.Sprintf("siglake_aggregation_%d", len(c.made)), sql: sql}
-	c.made, c.rate = append(c.made, made), c.rate || rate
-	fn.Name.Name = made.name
-	fn.Params = &chparser.ParamExprList{Items: &chparser.ColumnExprList{}}
+// aggregates makes the aggregations of an expression SQL. Each has a name in its place there until the whole is written.
+type aggregates struct {
+	chparser.DefaultASTVisitor
+	column    func(key *telemetrytypes.TelemetryFieldKey, wanted telemetrytypes.FieldDataType) (Selected, error)
+	predicate func(name, text string) (string, error)
+
+	expression string
+	arguments  map[string]string
+	made       []call
+	rate       bool
+	warnings   []string
 }
 
-// Written is the expression with the aggregations put back. Alone an aggregation keeps its type. In arithmetic each is
+func (v *aggregates) read(expression string) error {
+	item, arguments, err := querybuilder.ParseAggregation(expression)
+	if err != nil {
+		return err
+	}
+	v.arguments = arguments
+	if err := item.Accept(v); err != nil {
+		return err
+	}
+	v.expression = chparser.Format(item)
+	return nil
+}
+
+// written is the expression with the aggregations put back. Alone an aggregation keeps its type. In arithmetic each is
 // a decimal, as every quotient is to ClickHouse, where DataFusion divides two whole numbers without a rest.
-func (c *Calls) Written(expression string, rateInterval uint64) string {
-	alone := len(c.made) == 1 && strings.TrimSpace(expression) == c.made[0].name+"()" && !c.rate
-	for i := len(c.made) - 1; i >= 0; i-- {
-		sql := c.made[i].sql
+func (v *aggregates) written(rateInterval uint64) string {
+	expression := v.expression
+	alone := len(v.made) == 1 && strings.TrimSpace(expression) == v.made[0].name+"()" && !v.rate
+	for i := len(v.made) - 1; i >= 0; i-- {
+		sql := v.made[i].sql
 		if !alone {
 			sql = fmt.Sprintf("cast(%s as double)", sql)
 		}
-		expression = strings.ReplaceAll(expression, c.made[i].name+"()", sql)
+		expression = strings.ReplaceAll(expression, v.made[i].name+"()", sql)
 	}
-	if c.rate {
+	if v.rate {
 		return fmt.Sprintf("%s / %s", expression, Double(float64(rateInterval)))
 	}
 	return expression
-}
-
-type aggregates struct {
-	Calls
-	chparser.DefaultASTVisitor
-	ctx       context.Context
-	source    Source
-	options   FilterOptions
-	arguments map[string]string
-	warnings  []string
 }
 
 // VisitFunctionExpr puts a name in the place of each aggregation, and keeps what stands for it.
@@ -89,6 +111,9 @@ func (v *aggregates) VisitFunctionExpr(fn *chparser.FunctionExpr) error {
 	function, ok := querybuilder.AggreFuncMap[valuer.NewString(name)]
 	if !ok {
 		return errors.NewInvalidInputf(errors.CodeInvalidInput, "unrecognized function: %s", name)
+	}
+	if fn.Params != nil && fn.Params.ColumnArgList != nil {
+		return errors.NewInvalidInputf(errors.CodeInvalidInput, "invalid arguments for %q", name)
 	}
 	var args []string
 	if fn.Params != nil && fn.Params.Items != nil {
@@ -106,14 +131,17 @@ func (v *aggregates) VisitFunctionExpr(fn *chparser.FunctionExpr) error {
 	if len(args) == 1 && function.MinArgs == 0 && args[0] == "*" {
 		args = nil
 	}
-	if function.RequireArgs && (len(args) < function.MinArgs || len(args) > function.MaxArgs) {
+	if len(args) < function.MinArgs || len(args) > function.MaxArgs {
 		return errors.NewInvalidInputf(errors.CodeInvalidInput, "invalid number of arguments for %q: %d", name, len(args))
 	}
 	sql, err := v.aggregation(name, function, args)
 	if err != nil {
 		return err
 	}
-	v.Put(fn, sql, function.Rate)
+	made := call{name: fmt.Sprintf("siglake_aggregation_%d", len(v.made)), sql: sql}
+	v.made, v.rate = append(v.made, made), v.rate || function.Rate
+	fn.Name.Name = made.name
+	fn.Params = &chparser.ParamExprList{Items: &chparser.ColumnExprList{}}
 	return nil
 }
 
@@ -124,18 +152,11 @@ func (v *aggregates) aggregation(name string, function querybuilder.AggrFunc, ar
 	}
 	filter := ""
 	if function.FuncCombinator {
-		where, err := Where(v.ctx, v.source, args[len(args)-1], v.options)
+		where, err := v.predicate(name, args[len(args)-1])
 		if err != nil {
 			return "", err
 		}
-		if where.SearchesAll {
-			return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "function `search` is not supported inside an aggregation").WithSuggestions("use `search` in the filter")
-		}
-		v.warnings = append(v.warnings, where.Warnings...)
-		if where.SQL == "" {
-			return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "invalid predicate argument for %q: %q", name, args[len(args)-1])
-		}
-		filter = fmt.Sprintf(" filter (where %s)", where.SQL)
+		filter = fmt.Sprintf(" filter (where %s)", where)
 		args = args[:len(args)-1]
 	}
 	values := make([]Selected, len(args))
@@ -144,7 +165,7 @@ func (v *aggregates) aggregation(name string, function querybuilder.AggrFunc, ar
 		if err != nil {
 			return "", err
 		}
-		values[i], err = Select(v.ctx, v.source, v.options.Query, &key, wanted, v.options.Keys)
+		values[i], err = v.column(&key, wanted)
 		if err != nil {
 			if function.FuncCombinator {
 				return "", errors.WrapInvalidInputf(err, errors.CodeInvalidInput, "failed to get table field name for %q", arg)
@@ -153,16 +174,13 @@ func (v *aggregates) aggregation(name string, function querybuilder.AggrFunc, ar
 		}
 		v.warnings = append(v.warnings, values[i].Warnings...)
 	}
-	return Call(name, function, values, filter)
+	return aggregation(name, function, values, filter)
 }
 
-// Call is one aggregation of values, over the rows that the filter (` filter (where ...)` or nothing) leaves.
-func Call(name string, function querybuilder.AggrFunc, values []Selected, filter string) (string, error) {
+// aggregation is one of values, over the rows that the filter (` filter (where ...)` or nothing) leaves.
+func aggregation(name string, function querybuilder.AggrFunc, values []Selected, filter string) (string, error) {
 	base := strings.TrimSuffix(function.FuncName, "If")
 	switch {
-	case function.Rate && function.FuncCombinator:
-		// SigNoz makes rateIf(x) ClickHouse's count(x), which counts the rows where x has a value, true or false.
-		return "count(*)", nil
 	case base == "count":
 		if len(values) == 1 && values[0].Nullable {
 			return fmt.Sprintf("count(%s)%s", values[0].SQL, filter), nil

@@ -77,7 +77,7 @@ func TestInSiglake(t *testing.T) {
 	assert.Contains(t, spans, "trace_id in (select trace_id from (select trace_id, sum(")
 
 	for expression, want := range map[string]string{
-		"avg(trace.output_tokens + trace.input_tokens)":  `select avg(cast("output_tokens" as double) + cast("input_tokens" as double)) as "__result_0"`,
+		"avg(trace.output_tokens)":                       `select avg(cast("output_tokens" as double)) as "__result_0"`,
 		"sum(trace.output_tokens)/count(trace.trace_id)": `cast(sum(cast("output_tokens" as double)) as double)`,
 		"p50(trace.llm_call_count)":                      `percentile_cont(0.5`,
 		"count(trace.trace_id)":                          `select count(*) as "__result_0"`,

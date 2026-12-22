@@ -34,7 +34,7 @@ type Grouped struct {
 	Filter       string
 	Aggregations []Aggregation
 	GroupBy      []qbtypes.GroupByKey
-	Order        []qbtypes.OrderBy
+	Order        []qbtypes.ResolvedOrderBy
 	// Having is a condition on the columns __result_0 and so on, already checked.
 	Having        string
 	Limit, Offset int
@@ -47,7 +47,7 @@ type Grouped struct {
 }
 
 type Aggregation struct {
-	Expression, Alias string
+	Expression string
 	// Moment is the SQL of an aggregation whose result is a time in nanoseconds and is shown as a date.
 	Moment string
 }
@@ -107,16 +107,7 @@ func (g *Grouped) results(ctx context.Context, rateInterval uint64, warnings *[]
 	return results, nil
 }
 
-func (g *Grouped) aggregationOf(order qbtypes.OrderBy) (int, bool) {
-	for i, aggregation := range g.Aggregations {
-		if name := order.Key.Name; name == aggregation.Alias || name == aggregation.Expression || name == fmt.Sprintf("%d", i) || name == fmt.Sprintf("__result_%d", i) {
-			return i, true
-		}
-	}
-	return 0, false
-}
-
-func (g *Grouped) groupOrder(order qbtypes.OrderBy) (string, error) {
+func (g *Grouped) groupOrder(order qbtypes.ResolvedOrderBy) (string, error) {
 	for i := range g.GroupBy {
 		if g.GroupBy[i].Name == order.Key.Name {
 			return orderTerm(Ident(fmt.Sprintf("__GROUP_BY_KEY_%d_%s", i, order.Key.Name)), order.Direction), nil
@@ -230,8 +221,8 @@ func (g *Grouped) table(p groupedSQL) (string, []Out, error) {
 	sql := g.having(fmt.Sprintf("select %s from %s%s%s", strings.Join(selects, ", "), g.From, where(p.conds), grouping(len(p.keys))))
 	var orders []string
 	for _, order := range g.Order {
-		if i, ok := g.aggregationOf(order); ok {
-			orders = append(orders, orderTerm(Ident(fmt.Sprintf("__result_%d", i)), order.Direction))
+		if order.IsAggregation {
+			orders = append(orders, orderTerm(Ident(fmt.Sprintf("__result_%d", order.AggregationIndex)), order.Direction))
 			continue
 		}
 		term, err := g.groupOrder(order)
@@ -325,7 +316,7 @@ func (g *Grouped) Series(ctx context.Context) (*qbtypes.Statement, Filter, error
 	if len(g.Order) != 0 {
 		var orders []string
 		for _, order := range g.Order {
-			if _, ok := g.aggregationOf(order); ok {
+			if order.IsAggregation {
 				continue
 			}
 			term, err := g.groupOrder(order)
