@@ -180,7 +180,7 @@ func (m *module) IndexMaterializedPaths(ctx context.Context, req promotetypes.Po
 
 func (m *module) PromotePaths(ctx context.Context, paths ...*promotetypes.PromotePath) error {
 	if _, ok := siglakestore.Of(m.telemetryStore); ok {
-		return sqlgen.Unsupportedf("a path into the body made a column of its own, or indexed")
+		return sqlgen.Unsupportedf("a path made a column of its own, or indexed")
 	}
 	byTarget := map[promotetypes.Target][]*promotetypes.PromotePath{}
 	targets := []promotetypes.Target{}
