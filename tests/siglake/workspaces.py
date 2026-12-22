@@ -1,8 +1,9 @@
-"""A door before Siglake's reader for the tests: it puts the present test's workspace into the SQL that comes through.
+"""Doors before Siglake for the tests: one before its reader puts the present test's workspace into the SQL that comes
+through, one before its ingest into the header of the telemetry.
 
-A server is told one workspace when it starts, and the tests want an empty one each time; Siglake deletes no rows.
-So the server is told a name that stands for whichever workspace is the present one. Each question is written down
-with its time and what the reader said of it, which is how the SQL of a test is found again.
+A server and a collector are told one workspace when they start, and the tests want an empty one each time; Siglake
+deletes no rows. So they are told a name that stands for whichever workspace is the present one. Each question is
+written down with its time and what the reader said of it, which is how the SQL of a test is found again.
 """
 
 import http.client
@@ -11,9 +12,47 @@ import pathlib
 import threading
 import time
 import urllib.parse
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STANDS_FOR = "mirrorpresent"
+
+
+def serve(handler: type) -> int:
+    server = ThreadingHTTPServer(("0.0.0.0", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.server_address[1]
+
+
+class Sending:
+    """The door before the ingest."""
+
+    def __init__(self, ingest: str, workspace: Callable[[], str]) -> None:
+        to = urllib.parse.urlparse(ingest)
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers.get("content-length") or 0))
+                ingest = http.client.HTTPConnection(to.hostname, to.port, timeout=60)
+                kept = {k: v for k, v in self.headers.items() if k.lower() in ("content-type", "content-encoding", "user-agent")}
+                assert self.headers["siglake-workspace"] == STANDS_FOR
+                ingest.request("POST", self.path, body, kept | {"siglake-workspace": workspace()})
+                reply = ingest.getresponse()
+                said = reply.read()
+                ingest.close()
+                self.send_response(reply.status)
+                self.send_header("content-type", reply.getheader("content-type") or "application/x-protobuf")
+                self.send_header("content-length", str(len(said)))
+                self.end_headers()
+                self.wfile.write(said)
+
+            def log_message(self, *_) -> None:
+                pass
+
+        self.port = serve(Handler)
 
 
 class Door:
@@ -52,10 +91,7 @@ class Door:
             def log_message(self, *_) -> None:
                 pass
 
-        self.server = ThreadingHTTPServer(("0.0.0.0", 0), Handler)
-        self.server.daemon_threads = True
-        self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.port = serve(Handler)
 
     def note(self, path: str, body: bytes, status: int, said: bytes, took: float) -> None:
         try:

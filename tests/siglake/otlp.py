@@ -286,3 +286,28 @@ def exponential_request(metrics: list[Any]) -> ExportMetricsServiceRequest:
 
 def points(request: ExportMetricsServiceRequest) -> int:
     return sum(len(getattr(m, m.WhichOneof("data")).data_points) for r in request.resource_metrics for s in r.scope_metrics for m in s.metrics)
+
+
+def labelled(rows: list[Any]) -> list[tuple[str, Any, int]]:
+    """Attributes that go together (`signoz_metadata.attributes_metadata`, which SigNoz's collector fills from the
+    telemetry): a record of each signal's own with just those."""
+    made = []
+    for kind in ("logs", "traces", "metrics"):
+        held = [row for row in rows if row.data_source == kind]
+        if not held:
+            continue
+        request = {"logs": ExportLogsServiceRequest, "traces": ExportTraceServiceRequest, "metrics": ExportMetricsServiceRequest}[kind]()
+        for n, row in enumerate(held):
+            at, own, resource = int(row.unix_milli) * 1_000_000, texts(row.attributes), Resource(attributes=texts(row.resource_attributes))
+            if kind == "logs":
+                request.resource_logs.append(ResourceLogs(resource=resource, scope_logs=[ScopeLogs(log_records=[LogRecord(time_unix_nano=at, attributes=own)])]))
+            elif kind == "traces":
+                digest = hashlib.sha256(f"{at} {n}".encode()).digest()
+                span = Span(trace_id=digest[:16], span_id=digest[16:24], name="labels", start_time_unix_nano=at, end_time_unix_nano=at, attributes=own)
+                request.resource_spans.append(ResourceSpans(resource=resource, scope_spans=[ScopeSpans(spans=[span])]))
+            else:
+                metric = Metric(name="labels")
+                metric.gauge.data_points.append(NumberDataPoint(attributes=own, time_unix_nano=at, as_double=1.0))
+                request.resource_metrics.append(ResourceMetrics(resource=resource, scope_metrics=[ScopeMetrics(metrics=[metric])]))
+        made.append((kind, request, len(held)))
+    return made

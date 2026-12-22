@@ -10,7 +10,7 @@ receivers:
       grpc: {endpoint: 0.0.0.0:4317, max_recv_msg_size_mib: 64}
       http: {endpoint: 0.0.0.0:4318, max_request_body_size: 67108864}
 processors:
-  batch: {send_batch_size: 10000, send_batch_max_size: 20000, timeout: 1s}
+  batch: {send_batch_size: 10000, send_batch_max_size: 20000, timeout: "${env:SIGLAKE_BATCH:-1s}"}
   transform/id:
     error_mode: propagate
     log_statements:

@@ -24,6 +24,7 @@ import pytest
 import requests
 
 import fixtures.logs
+import fixtures.metadata
 import fixtures.metrics
 import fixtures.signoz
 import fixtures.traces
@@ -32,10 +33,13 @@ from siglake.compare import compare, made_up
 
 # What asks telemetry; everything else is SigNoz's own business (users, dashboards) and is counted apart.
 TELEMETRY = re.compile(
-    r"/api/v\d+/(query_range|query|fields/|metrics|metric/|traces|trace/|infra_monitoring|export_raw_data|third-party-apis|services|service/|dependency_graph|"
+    r"/api/v\d+/(?:ai_observability/)?(query_range|query|fields/|metrics|metric/|traces|trace/|infra_monitoring|export_raw_data|third-party-apis|services|service/|dependency_graph|"
     r"rules/[^/]+/history|listErrors|countErrors|errorFromErrorID|errorFromGroupID|nextPrevErrorIDs|logs(?!/pipelines)|labels?|series|autocomplete|hosts|processes|settings/ttl|disks|variables|substitute_vars)"
     r"|/prometheus/|/api/v5/"
 )
+# What a server says only after a while: its rules are looked at every minute at the most, and stock's collector writes
+# the values that go together (`signoz_metadata`) behind its answer. Asked again for so many seconds while the two differ.
+LATER = ((re.compile(r"/rules/[^/]+/history"), 75), (re.compile(r"/fields/values"), 6))
 PASSED_OVER = ("/api/v2/healthz", "/api/v1/health")
 
 
@@ -53,6 +57,7 @@ class Mirror:
         self.twins: dict[str, str] = {}  # address of a stock server: address of the other
         self.known: dict[str, str] = {}  # what stock calls a thing: what the other does
         self.renamed: dict[str, str] = {}  # metrics whose names OTLP cannot carry: a histogram's buckets
+        self.labelled: set[str] = set()  # kinds of telemetry sent for their attributes alone
         self.test = ""
         self.taint: list[str] = []
 
@@ -119,6 +124,31 @@ class Mirror:
 
         return both
 
+    def labelling(self, insert: Any) -> Any:
+        """The attributes that go together, which a fixture writes into a table that the collector fills."""
+
+        def both(conn: Any, rows: list) -> None:
+            if self.collector is None:
+                insert(conn, rows)
+            for kind, message, n in otlp.labelled(rows):
+                self.labelled.add(kind)
+                if self.collector is not None:
+                    self.collector.post(kind, message)
+                self.arm.send(kind, message, n)
+
+        return both
+
+    def unlabelling(self, truncate: Any) -> Any:
+        def both(*args: Any) -> None:
+            truncate(*args)
+            for kind in sorted(self.labelled):
+                self.arm.reset(kind)
+                if self.collector is not None:
+                    self.collector.reset(kind)
+            self.labelled.clear()
+
+        return both
+
     # Questions
 
     def requesting(self, request: Any) -> Any:
@@ -138,12 +168,24 @@ class Mirror:
             if asks:
                 mirror.arm.settle()
             given = {k: mirror.translated(v) for k, v in kwargs.items()}
+
+
+            def ask_other() -> Any:
+                try:
+                    return request(requests.Session(), method, mirror.twins[base] + mirror.translated(path), **given)
+                except requests.RequestException as e:
+                    return pytypes.SimpleNamespace(status_code=0, text=str(e), content=b"", headers={})
+
             began = time.monotonic()
-            try:
-                other = request(requests.Session(), method, mirror.twins[base] + mirror.translated(path), **given)
-            except requests.RequestException as e:
-                other = pytypes.SimpleNamespace(status_code=0, text=str(e), content=b"", headers={})
-            mirror.note(asks, method, path, kwargs, stock, other, took, time.monotonic() - began)
+            other = ask_other()
+            other_took = time.monotonic() - began
+            until = began + next((seconds for later, seconds in LATER if asks and later.search(path)), 0)
+            again = 0
+            while time.monotonic() < until and mirror.held(asks, path, kwargs, stock, other)[0].differences:
+                time.sleep(2)
+                again += 1
+                stock, other = request(session, method, url, **kwargs), ask_other()
+            mirror.note(asks, method, path, kwargs, stock, other, took, other_took, again)
             return other if mirror.answer == "other" and asks and other.status_code else stock
 
         return both
@@ -178,7 +220,7 @@ class Mirror:
         elif isinstance(a, str) and isinstance(b, str) and a != b and made_up(a, b):
             self.known[a] = b
 
-    def note(self, asks: bool, method: str, path: str, kwargs: dict, stock: Any, other: Any, took: float, other_took: float) -> None:
+    def held(self, asks: bool, path: str, kwargs: dict, stock: Any, other: Any) -> tuple[Any, Any, Any, dict]:
         read = lambda r: _json(r.text)
         said, other_said = read(stock), read(other)
         asked = {k: kwargs[k] for k in ("params", "json", "data") if kwargs.get(k) is not None}
@@ -188,7 +230,12 @@ class Mirror:
             other_said = _json(re.sub(r"[\w.-]+", lambda m: back.get(m.group(), m.group()), json.dumps(other_said)))
         if not asks:
             self.learn(said, other_said)
-        held = compare(path, {**asked, "path": path}, (stock.status_code, said), (other.status_code, other_said), asks, self.known)
+        return compare(path, {**asked, "path": path}, (stock.status_code, said), (other.status_code, other_said), asks, self.known), said, other_said, asked
+
+    def note(self, asks: bool, method: str, path: str, kwargs: dict, stock: Any, other: Any, took: float, other_took: float, again: int) -> None:
+        held, said, other_said, asked = self.held(asks, path, kwargs, stock, other)
+        if again:
+            held.allowed["asked again"] = again
         if asks:
             self.known |= held.ids
         line = {
@@ -225,7 +272,7 @@ def _json(text: str) -> Any:
 # Where a fixture writes to ClickHouse what no sender can say to a collector, or what the harness does not carry over:
 # a test that uses one is told apart in the report.
 NOT_CARRIED = (
-    "insert_logs_with_unknown_keys", "insert_audit_logs", "export_json_types", "materialize_log_field", "insert_attributes_metadata", "insert_meter_samples",
+    "insert_logs_with_unknown_keys", "insert_audit_logs", "export_json_types", "materialize_log_field", "insert_meter_samples",
     "insert_reduced_metrics", "insert_buffer_metrics",
 )  # fmt: skip
 
@@ -251,6 +298,9 @@ def install() -> Mirror:
         traces.insert_top_level_operations_to_clickhouse = lambda conn, operations: None
     metrics.insert_metrics_to_clickhouse = mirror.sending("metrics", metrics.insert_metrics_to_clickhouse, mirror.metrics)
     metrics.insert_exp_histogram_metrics_to_clickhouse = mirror.sending("metrics", metrics.insert_exp_histogram_metrics_to_clickhouse, lambda r: (otlp.exponential_request(r), len(r)))
+    metadata = fixtures.metadata
+    metadata.insert_attributes_metadata_to_clickhouse = mirror.labelling(metadata.insert_attributes_metadata_to_clickhouse)
+    metadata.truncate_attributes_metadata_table = mirror.unlabelling(metadata.truncate_attributes_metadata_table)
     logs.truncate_logs_tables = mirror.forgetting("logs", logs.truncate_logs_tables)
     traces.truncate_traces_tables = mirror.forgetting("traces", traces.truncate_traces_tables)
     metrics.truncate_metrics_tables = mirror.forgetting("metrics", metrics.truncate_metrics_tables)

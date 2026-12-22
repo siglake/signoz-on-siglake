@@ -72,3 +72,36 @@ def test_series_by_their_labels():
     assert held({}, a, b).differences == []
     assert held({}, a, {"series": [series("b", 2), series("a", 2)]}).differences
     assert held({}, a, {"series": [series("b", 2)]}).differences
+
+
+def test_when_a_rule_was_looked_at():
+    at = lambda ms: {"items": [{"unixMilli": ms, "relatedLogsLink": f"q=x&startTime={ms}000000&endTime={ms}"}]}
+    history = "/api/v2/rules/a/history/timeline"
+    assert compare(history, {}, (200, at(1797965689191)), (200, at(1797965690000))).allowed == {"evaluated": 2}
+    assert compare(history, {}, (200, at(1797965689191)), (200, at(1797965989191))).differences
+    assert compare("/api/v5/query_range", {}, (200, at(1797965689191)), (200, at(1797965690000))).differences
+
+
+def test_records_that_measure_the_same():
+    records = lambda *rows: {"records": [{"hostName": name, "cpu": cpu} for name, cpu in rows]}
+    assert held({}, records(("a", 1), ("b", 1)), records(("b", 1), ("a", 1))).allowed == {"ties": 1}
+    assert held({}, records(("a", 2), ("b", 1)), records(("b", 1), ("a", 2))).differences
+
+
+def test_an_export():
+    export = "/api/v1/export_raw_data?format=csv"
+    lines = lambda i, body: ["timestamp,id,body", f'2,{i}1,"{body}, or so"', f"1,{i}2,y"]
+    assert compare(export, {}, (200, lines("a", "x")), (200, lines("b", "x"))).allowed == {"id": 2}
+    assert compare(export, {}, (200, lines("a", "x")), (200, lines("b", "z"))).differences
+    one = lambda i, body: {"timestamp": "1", "id": i, "body": body}
+    assert compare(export, {}, (200, one("a", "x")), (200, one("b", "x"))).allowed == {"id": 1}
+    assert compare(export, {}, (200, one("a", "x")), (200, [])).differences
+
+
+def test_what_stock_says_in_any_order():
+    table = lambda query, kind: {"columns": [{"name": "service", "queryName": query, "columnType": kind}]}
+    assert held({}, table("a", "group"), table("b", "group")).allowed == {"merged": 1}
+    assert held({}, table("a", "aggregation"), table("b", "aggregation")).differences
+    said = lambda text: {"error": {"message": text}}
+    assert held({}, said("10 for web and 12 for api"), said("12 for api and 10 for web")).differences == []
+    assert held({}, said("10 for web"), said("11 for web")).differences

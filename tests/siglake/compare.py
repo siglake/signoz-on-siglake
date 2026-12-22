@@ -13,8 +13,12 @@ right answers may differ; each is named, and counted by whoever keeps the report
   float       two floats within 1e-9 of each other, relatively, and not equal
   percentile  a percentile within its bound (PERCENTILE), where ClickHouse's is of a sample or of a sketch
   took        times taken, rows and bytes read, and the like
+  merged      in a table made of several queries' answers the columns grouped by name one of the queries, in stock any by the run
+  words       a rejection that names two offenders names them in another order, in stock any by the run
+  evaluated   when a rule was looked at: each server looks at its rules at times of its own
 """
 
+import csv
 import json
 import math
 import re
@@ -25,6 +29,8 @@ FLOAT = 1e-9
 PERCENTILE = 0.011  # a DDSketch's 1% and the rounding on top of it
 TOOK = {"rowsScanned", "bytesScanned", "durationMs", "createdAt", "updatedAt", "lastObservedAt"}
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+WITHIN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+EVALUATED = 120_000  # milliseconds: the tests' rules are looked at every minute at the most
 GENERATED = re.compile(r"^([0-9a-z]{32}|eyJ[\w-]+\.[\w-]+\.[\w-]+|[0-9A-Za-z]{27}|[A-Za-z0-9+/_-]{40,}=*)$")  # a session's token, a KSUID, a key
 SETS = ("/api/v1/fields/keys", "/api/v1/fields/values", "/api/v2/metrics/")
 
@@ -40,6 +46,11 @@ def _percentiles(request: Any) -> bool:
 
 def made_up(a: str, b: str) -> bool:
     return bool((UUID.match(a) and UUID.match(b)) or (GENERATED.match(a) and GENERATED.match(b)))
+
+
+def timeless(link: str) -> str:
+    """A link into the logs or the traces of a rule's window, without the window."""
+    return re.sub(r"\b\d{13,19}\b", "T", link)
 
 
 class Comparison:
@@ -69,7 +80,12 @@ class Comparison:
 
     def made(self, a: str, b: str) -> bool:
         """Two names made at random for one new thing; an answer about telemetry only repeats what is known."""
-        return not self.asks and made_up(a, b)
+        return not self.asks and (made_up(a, b) or (bool(WITHIN.search(a)) and WITHIN.sub("", a) == WITHIN.sub("", b)))
+
+    def evaluated(self, key: str, a: Any, b: Any) -> bool:
+        if key == "unixMilli" and is_number(a) and is_number(b):
+            return a != b and abs(a - b) <= EVALUATED
+        return key.startswith("related") and key.endswith("Link") and isinstance(a, str) and isinstance(b, str) and a != b and timeless(a) == timeless(b)
 
     def same(self, a: Any, b: Any) -> bool:
         """Equal under the allowances, noting nothing: for rows put side by side."""
@@ -92,6 +108,10 @@ class Comparison:
                 elif key in TOOK:
                     if a.get(key) != b.get(key):
                         self.allowed["took"] += 1
+                elif "/history" in self.path and self.evaluated(key, a.get(key), b.get(key)):
+                    self.allowed["evaluated"] += 1
+                elif key == "queryName" and a.get("columnType") == b.get("columnType") == "group" and a.get(key) and b.get(key) and a[key] != b[key]:
+                    self.allowed["merged"] += 1
                 elif key not in a or key not in b:
                     self.differ(f"{where}.{key}", f"only {'stock' if key in a else 'the other'} has it: {json.dumps((a if key in a else b)[key])[:200]}")
                 else:
@@ -100,6 +120,8 @@ class Comparison:
             self.lists(where, a, b)
         elif isinstance(a, str) and isinstance(b, str) and a != b and self.known.get(a, b if self.made(a, b) else None) == b:
             self.allowed["generated"] += 1
+        elif where.endswith(".error.message") and a != b and isinstance(a, str) and isinstance(b, str) and sorted(a.split()) == sorted(b.split()):
+            self.allowed["words"] += 1
         elif a != b or type(a) is not type(b):
             self.differ(where, f"{json.dumps(a)[:200]} and {json.dumps(b)[:200]}")
 
@@ -122,6 +144,8 @@ class Comparison:
             for n, (x, y) in enumerate(zip(sorted(a, key=at), sorted(b, key=at))):
                 self.values(f"{where}[{n}]", x, y)
             self.allowed["points"] += 1
+        elif where.endswith(".records") and self.matched(a, b)[1:] == ([], []) and self.same(_numbers(a), _numbers(b)):
+            self.allowed["ties"] += 1
         elif where.endswith(".data") and all(isinstance(x, list) for x in a + b):
             self.table(where, a, b)
         elif self.path.startswith(SETS) and self.matched(a, b)[1:] == ([], []):
@@ -211,6 +235,11 @@ class Comparison:
         self.differ(where, f"{len(a)} rows and {len(b)}; {len(only_a)} only in stock {json.dumps(only_a)[:700]}; {len(only_b)} only in the other {json.dumps(only_b)[:700]}")
 
 
+def _numbers(records: list) -> list:
+    """What each record measures, in the order of the records: equal where records that measure the same change places."""
+    return [{k: v for k, v in record.items() if is_number(v)} if isinstance(record, dict) else record for record in records]
+
+
 def _limits(request: Any) -> set[int]:
     found = {100, 10000}  # what SigNoz takes where a list or a grouping says none
     if isinstance(request, dict):
@@ -240,11 +269,28 @@ def _orders(request: Any) -> set[str]:
     return found
 
 
+def _exported(body: Any) -> Any:
+    """The rows of an export, which is lines of JSON or a CSV file, in the form in which a list's rows come."""
+    if isinstance(body, dict) and "timestamp" in body:
+        body = [body]
+    if not isinstance(body, list) or not body:
+        return body
+    if all(isinstance(line, dict) for line in body):
+        return {"rows": [{"timestamp": line.get("timestamp"), "data": line} for line in body]}
+    if all(isinstance(line, str) for line in body):
+        header, *lines = csv.reader("\n".join(body).splitlines(keepends=True))
+        lines = [dict(zip(header, line)) for line in lines]
+        return {"header": header, "rows": [{"timestamp": line.get("timestamp"), "data": line} for line in lines]}
+    return body
+
+
 def compare(path: str, request: Any, stock: tuple[int, Any], other: tuple[int, Any], asks: bool = True, known: dict[str, str] | None = None) -> Comparison:
     """Each answer is its status and its body, read as JSON where it is JSON."""
     held = Comparison(request, path, asks, known)
     if stock[0] != other[0]:
         held.differ("status", f"{stock[0]} and {other[0]}: {json.dumps(stock[1])[:400]} and {json.dumps(other[1])[:400]}")
+    elif "/export_raw_data" in path:
+        held.values("", _exported(stock[1]), _exported(other[1]))
     else:
         held.values("", stock[1], other[1])
     return held

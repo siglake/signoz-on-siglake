@@ -64,6 +64,38 @@ TABLES = {
 }
 
 
+def collector(client, name: str, network, config: pathlib.Path, environment: dict[str, str]) -> str:
+    """The OTLP address of SigNoz's own collector, started anew."""
+    try:
+        client.containers.get(name).remove(force=True)
+    except docker.errors.NotFound:
+        pass
+    container = client.containers.run(
+        COLLECTOR,
+        name=name,
+        detach=True,
+        entrypoint="/bin/sh",
+        command=["-c", "/signoz-otel-collector --config=/etc/collector.yaml"],
+        environment=environment,
+        volumes={str(config): {"bind": "/etc/collector.yaml", "mode": "ro"}},
+        network=network.id,
+        ports={"4318/tcp": ("127.0.0.1", None), "13133/tcp": ("127.0.0.1", None)},
+        extra_hosts={ACROSS: "host-gateway"},
+    )
+    for _ in range(240):
+        container.reload()
+        if container.status == "exited":
+            raise RuntimeError(f"{name} ended: {container.logs(tail=30).decode()}")
+        port = lambda inner: (container.ports.get(f"{inner}/tcp") or [{}])[0].get("HostPort")
+        try:
+            if port(13133) and requests.request("GET", f"http://127.0.0.1:{port(13133)}", timeout=2).status_code == 200:
+                return f"http://127.0.0.1:{port(4318)}"
+        except requests.RequestException:
+            pass
+        time.sleep(0.1)
+    raise TimeoutError(name)
+
+
 class Collector:
     """SigNoz's own collector before a ClickHouse, with the exporters SigNoz is set up with."""
 
@@ -111,33 +143,7 @@ service:
     metrics: {{receivers: [otlp], exporters: [signozclickhousemetrics, metadataexporter]}}
     logs: {{receivers: [otlp], exporters: [clickhouselogsexporter, metadataexporter]}}
 """)
-        name = self.name
-        try:
-            self.docker.containers.get(name).remove(force=True)
-        except docker.errors.NotFound:
-            pass
-        container = self.docker.containers.run(
-            COLLECTOR,
-            name=name,
-            detach=True,
-            entrypoint="/bin/sh",
-            command=["-c", "/signoz-otel-collector --config=/etc/collector.yaml"],
-            volumes={str(config): {"bind": "/etc/collector.yaml", "mode": "ro"}},
-            network=self.network.id,
-            ports={"4318/tcp": ("127.0.0.1", None), "13133/tcp": ("127.0.0.1", None)},
-        )
-        for _ in range(240):
-            container.reload()
-            if container.status == "exited":
-                raise RuntimeError(f"{name} ended: {container.logs(tail=30).decode()}")
-            port = lambda inner: (container.ports.get(f"{inner}/tcp") or [{}])[0].get("HostPort")
-            try:
-                if port(13133) and requests.request("GET", f"http://127.0.0.1:{port(13133)}", timeout=2).status_code == 200:
-                    return f"http://127.0.0.1:{port(4318)}"
-            except requests.RequestException:
-                pass
-            time.sleep(0.1)
-        raise TimeoutError(name)
+        return collector(self.docker, self.name, self.network, config, {})
 
 
 class Arm:
@@ -200,7 +206,7 @@ class Arm:
         self.post(kind, message, rows)
 
     def post(self, kind: str, message, rows: int) -> None:
-        post(f"{self.otlp()}/v1/{kind}", message, self.headers())
+        post(f"{self.otlp()}/v1/{kind}", message)
         self.waiting[kind] = self.waiting.get(kind, 0) + rows
 
     def close(self) -> None:
@@ -210,9 +216,6 @@ class Arm:
 
     def otlp(self) -> str:
         raise NotImplementedError
-
-    def headers(self) -> dict[str, str]:
-        return {}
 
     def count(self, kind: str) -> int:
         raise NotImplementedError
@@ -278,7 +281,8 @@ class StockOTLP(Arm):
 
 class Siglake(Arm):
     """This fork on a Siglake that runs already (README.md says how). Rows are never deleted there: each reset is a new
-    workspace, and the servers ask through a door (`workspaces`) that puts the present one's name in their SQL."""
+    workspace, and the servers ask, and the collector sends, through doors (`workspaces`) that put the present one's
+    name in what they say. The collector is SigNoz's own, set up as `deploy/siglake` says."""
 
     name = "siglake"
     image = FORK_IMAGE
@@ -291,6 +295,11 @@ class Siglake(Arm):
         self.door = workspaces.Door(os.environ.get("MIRROR_READER", "http://127.0.0.1:7280"), STATE / f"asked-{self.run}.jsonl")
         self.made = 0
         self.fresh()
+        sending = workspaces.Sending(os.environ.get("MIRROR_INGEST", "http://127.0.0.1:4318"), lambda: self.workspace)
+        self.address = collector(
+            self.docker, f"mirror-{self.name}-{self.run}-collector", network, pathlib.Path(__file__).parents[2] / "deploy/siglake/otel-collector-config.yaml",
+            {"SIGLAKE_INGEST": f"http://{ACROSS}:{sending.port}", "SIGLAKE_WORKSPACE": workspaces.STANDS_FOR, "SIGLAKE_BATCH": "50ms"},
+        )  # fmt: skip
 
     def fresh(self) -> None:
         self.made += 1
@@ -305,13 +314,11 @@ class Siglake(Arm):
             "SIGNOZ_TELEMETRYSTORE_SIGLAKE_ENDPOINT": f"http://{ACROSS}:{self.door.port}",
             "SIGNOZ_TELEMETRYSTORE_SIGLAKE_WORKSPACE": workspaces.STANDS_FOR,
             "SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__TTL": "1ns",
+            "SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__LOOKBACK": "0",
         }
 
     def otlp(self) -> str:
-        return os.environ.get("MIRROR_INGEST", "http://127.0.0.1:4318")
-
-    def headers(self) -> dict[str, str]:
-        return {"siglake-workspace": self.workspace}
+        return self.address
 
     def count(self, kind: str) -> int:
         return int(self.door.ask(f"select count(*) as n from {self.workspace}.{kind}")[0]["n"])
@@ -319,6 +326,7 @@ class Siglake(Arm):
     def reset(self, kind: str) -> None:
         if not self.waiting.get(kind):
             return
+        self.settle()  # what the collector still holds belongs to the workspace that is left
         self.held = [sent for sent in self.held if sent[0] != kind]
         self.fresh()
         for sent in self.held:
