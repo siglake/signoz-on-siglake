@@ -21,6 +21,8 @@ import (
 	"github.com/SigNoz/signoz/pkg/prometheus"
 	"github.com/SigNoz/signoz/pkg/query-service/utils"
 	"github.com/SigNoz/signoz/pkg/querybuilder"
+	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
+	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/statsreporter"
 	"github.com/SigNoz/signoz/pkg/telemetrystore"
 	"github.com/SigNoz/signoz/pkg/types/ctxtypes"
@@ -391,6 +393,7 @@ func (q *querier) populateQBEvent(event *qbtypes.QBEvent, queries []qbtypes.Quer
 //
 // Metric metadata resolves through every name of a metric-name family.
 func (q *querier) resolveMetricMetadata(ctx context.Context, orgID valuer.UUID, queries []qbtypes.QueryEnvelope, start, end uint64, requestType qbtypes.RequestType) (missingMetricQueries []string, metricWarnings []string, err error) {
+	_, inSiglake := siglakestore.Of(q.telemetryStore)
 	metricNames := make([]string, 0)
 	for idx := range queries {
 		if queries[idx].Type != qbtypes.QueryTypeBuilder {
@@ -399,6 +402,10 @@ func (q *querier) resolveMetricMetadata(ctx context.Context, orgID valuer.UUID, 
 		spec, ok := queries[idx].Spec.(qbtypes.QueryBuilderQuery[qbtypes.MetricAggregation])
 		if !ok {
 			continue
+		}
+		if inSiglake && spec.Source == telemetrytypes.SourceMeter {
+			// Its metrics would be found missing here, and the question answered with nothing.
+			return nil, nil, sqlgen.Unsupportedf("the metrics of the cost meter")
 		}
 		for _, agg := range spec.Aggregations {
 			if agg.MetricName != "" {

@@ -187,6 +187,9 @@ func (f Funnel) Counts(ctx context.Context, asks store.Store) (Rows, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(steps) == 0 {
+		return nil, errors.NewInvalidInputf(errors.CodeInvalidInput, "a funnel without steps")
+	}
 	var columns []string
 	var places []any
 	counts := make([][2]uint64, len(steps))

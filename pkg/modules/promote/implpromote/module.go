@@ -9,6 +9,8 @@ import (
 	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/factory"
 	"github.com/SigNoz/signoz/pkg/modules/promote"
+	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
+	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/telemetrystore"
 	"github.com/SigNoz/signoz/pkg/types/ctxtypes"
 	"github.com/SigNoz/signoz/pkg/types/instrumentationtypes"
@@ -109,6 +111,9 @@ func (m *module) listPromotedPaths(ctx context.Context, target promotetypes.Targ
 }
 
 func (m *module) IndexMaterializedPaths(ctx context.Context, req promotetypes.PostableIndexMaterializedPaths) (*promotetypes.IndexMaterializedPathsResult, error) {
+	if _, ok := siglakestore.Of(m.telemetryStore); ok {
+		return nil, sqlgen.Unsupportedf("an index on a column that ClickHouse was told to make of a path")
+	}
 	target, err := req.Target()
 	if err != nil {
 		return nil, err
@@ -174,6 +179,9 @@ func (m *module) IndexMaterializedPaths(ctx context.Context, req promotetypes.Po
 }
 
 func (m *module) PromotePaths(ctx context.Context, paths ...*promotetypes.PromotePath) error {
+	if _, ok := siglakestore.Of(m.telemetryStore); ok {
+		return sqlgen.Unsupportedf("a path into the body made a column of its own, or indexed")
+	}
 	byTarget := map[promotetypes.Target][]*promotetypes.PromotePath{}
 	targets := []promotetypes.Target{}
 	for _, path := range paths {
