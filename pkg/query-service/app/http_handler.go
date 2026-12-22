@@ -24,6 +24,8 @@ import (
 	"github.com/SigNoz/signoz/pkg/http/middleware"
 	"github.com/SigNoz/signoz/pkg/http/render"
 	"github.com/SigNoz/signoz/pkg/query-service/app/integrations"
+	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
+	siglaketraces "github.com/SigNoz/signoz/pkg/siglake/traces"
 	"github.com/SigNoz/signoz/pkg/signoz"
 	"github.com/SigNoz/signoz/pkg/types/retentiontypes"
 	"github.com/SigNoz/signoz/pkg/valuer"
@@ -248,6 +250,9 @@ func toApiError(err error) *model.ApiError {
 
 // todo(remove): Implemented at render package (github.com/SigNoz/signoz/pkg/http/render) with the new error structure
 func RespondError(w http.ResponseWriter, apiErr model.BaseApiError, data interface{}) {
+	if refusedBySiglake(w, apiErr.ToError()) {
+		return
+	}
 	json := jsoniter.ConfigCompatibleWithStandardLibrary
 	b, err := json.Marshal(&ApiResponse{
 		Status:    statusError,
@@ -888,6 +893,9 @@ func (aH *APIHandler) setCustomRetentionTTL(w http.ResponseWriter, r *http.Reque
 
 	// Context is not used here as TTL is long duration DB operation
 	result, apiErr := aH.reader.SetTTLV2(context.Background(), claims.OrgID, &params)
+	if refusedBySiglake(w, apiErr) {
+		return
+	}
 	if apiErr != nil {
 		render.Error(w, errors.New(errors.TypeInvalidInput, errors.CodeInternal, apiErr.Error()))
 		return
@@ -905,6 +913,9 @@ func (aH *APIHandler) getCustomRetentionTTL(w http.ResponseWriter, r *http.Reque
 	}
 
 	result, apiErr := aH.reader.GetCustomRetentionTTL(r.Context(), claims.OrgID)
+	if refusedBySiglake(w, apiErr) {
+		return
+	}
 	if apiErr != nil {
 		render.Error(w, errors.New(errors.TypeInvalidInput, errors.CodeInternal, apiErr.Error()))
 		return
@@ -1043,6 +1054,9 @@ func (aH *APIHandler) registerUser(w http.ResponseWriter, r *http.Request) {
 func (aH *APIHandler) HandleError(w http.ResponseWriter, err error, statusCode int) bool {
 	if err == nil {
 		return false
+	}
+	if refusedBySiglake(w, err) {
+		return true
 	}
 	if statusCode == http.StatusInternalServerError {
 		aH.logger.Error("internal server error in http handler", errors.Attr(err))
@@ -1297,6 +1311,9 @@ func (aH *APIHandler) calculateConnectionStatus(
 func (aH *APIHandler) calculateLogsConnectionStatus(ctx context.Context, orgID valuer.UUID, logsConnectionTest *integrations.LogsConnectionTest, lookbackSeconds int64) (*integrations.SignalConnectionStatus, *model.ApiError) {
 	if logsConnectionTest == nil {
 		return nil, nil
+	}
+	if asks, ok := siglakestore.Of(aH.Signoz.TelemetryStore); ok {
+		return lastLogInSiglake(ctx, asks, logsConnectionTest, lookbackSeconds)
 	}
 
 	logsConnTestFilter := &v3.FilterSet{
@@ -2409,9 +2426,9 @@ func (aH *APIHandler) handleValidateTracesWithPayload(w http.ResponseWriter, r *
 		return
 	}
 
-	results, err := aH.reader.GetListResultV3(r.Context(), chq.Query)
+	results, err := aH.funnelRows(r.Context(), chq.Query, req, siglaketraces.Funnel.Validate)
 	if err != nil {
-		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %v", err)}, nil)
+		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %w", err)}, nil)
 		return
 	}
 	aH.Respond(w, results)
@@ -2437,9 +2454,9 @@ func (aH *APIHandler) handleFunnelAnalyticsWithPayload(w http.ResponseWriter, r 
 		return
 	}
 
-	results, err := aH.reader.GetListResultV3(r.Context(), chq.Query)
+	results, err := aH.funnelRows(r.Context(), chq.Query, req, siglaketraces.Funnel.Overview)
 	if err != nil {
-		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %v", err)}, nil)
+		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %w", err)}, nil)
 		return
 	}
 	aH.Respond(w, results)
@@ -2465,9 +2482,9 @@ func (aH *APIHandler) handleStepAnalyticsWithPayload(w http.ResponseWriter, r *h
 		return
 	}
 
-	results, err := aH.reader.GetListResultV3(r.Context(), chq.Query)
+	results, err := aH.funnelRows(r.Context(), chq.Query, req, siglaketraces.Funnel.Counts)
 	if err != nil {
-		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %v", err)}, nil)
+		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %w", err)}, nil)
 		return
 	}
 	aH.Respond(w, results)
@@ -2493,9 +2510,9 @@ func (aH *APIHandler) handleFunnelStepAnalyticsWithPayload(w http.ResponseWriter
 		return
 	}
 
-	results, err := aH.reader.GetListResultV3(r.Context(), chq.Query)
+	results, err := aH.funnelRows(r.Context(), chq.Query, req, siglaketraces.Funnel.StepOverview)
 	if err != nil {
-		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %v", err)}, nil)
+		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %w", err)}, nil)
 		return
 	}
 	aH.Respond(w, results)
@@ -2521,9 +2538,9 @@ func (aH *APIHandler) handleFunnelSlowTracesWithPayload(w http.ResponseWriter, r
 		return
 	}
 
-	results, err := aH.reader.GetListResultV3(r.Context(), chq.Query)
+	results, err := aH.funnelRows(r.Context(), chq.Query, req, slowest)
 	if err != nil {
-		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %v", err)}, nil)
+		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %w", err)}, nil)
 		return
 	}
 	aH.Respond(w, results)
@@ -2549,9 +2566,9 @@ func (aH *APIHandler) handleFunnelErrorTracesWithPayload(w http.ResponseWriter, 
 		return
 	}
 
-	results, err := aH.reader.GetListResultV3(r.Context(), chq.Query)
+	results, err := aH.funnelRows(r.Context(), chq.Query, req, slowestWrong)
 	if err != nil {
-		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %v", err)}, nil)
+		RespondError(w, &model.ApiError{Typ: model.ErrorInternal, Err: fmt.Errorf("error converting clickhouse results to list: %w", err)}, nil)
 		return
 	}
 	aH.Respond(w, results)

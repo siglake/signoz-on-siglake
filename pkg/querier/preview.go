@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/SigNoz/signoz/pkg/errors"
+	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
 	"github.com/SigNoz/signoz/pkg/types/telemetrystoretypes"
 	"github.com/SigNoz/signoz/pkg/valuer"
@@ -187,6 +188,9 @@ func (q *querier) QueryRangePreview(
 	// a filter and a column on the same unknown key report the same warning;
 	// QueryRange dedupes before it builds its response too
 	for name, ps := range results {
+		for i := range ps.Statements {
+			ps.Statements[i].Query = sqlgen.Shown(ps.Statements[i].Query)
+		}
 		ps.Warnings = orEmpty(dedupeWarnings(ps.Warnings))
 		results[name] = ps
 	}

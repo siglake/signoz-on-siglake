@@ -3,6 +3,12 @@ package signoz
 import (
 	"context"
 
+	"github.com/SigNoz/signoz/pkg/modules/metricsexplorer"
+	"github.com/SigNoz/signoz/pkg/modules/metricsexplorer/implmetricsexplorer"
+	"github.com/SigNoz/signoz/pkg/modules/rulestatehistory/implrulestatehistory"
+	"github.com/SigNoz/signoz/pkg/sqlstore"
+	"github.com/SigNoz/signoz/pkg/types/rulestatehistorytypes"
+
 	"github.com/SigNoz/signoz/pkg/cache"
 	"github.com/SigNoz/signoz/pkg/factory"
 	"github.com/SigNoz/signoz/pkg/flagger"
@@ -14,6 +20,8 @@ import (
 	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	siglaketraces "github.com/SigNoz/signoz/pkg/siglake/traces"
+	"github.com/SigNoz/signoz/pkg/statementbuilder/aistatementbuilder"
+	"github.com/SigNoz/signoz/pkg/statementbuilder/scopedtracesstatementbuilder"
 	"github.com/SigNoz/signoz/pkg/telemetrystore"
 	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
 	"github.com/SigNoz/signoz/pkg/types/spantypes"
@@ -37,11 +45,12 @@ func newSiglakeQueryStack(settings factory.ProviderSettings, config Config, asks
 	error,
 ) {
 	metadata := siglakemetadata.New(settings, asks, fl)
+	spans := siglaketraces.NewStatementBuilder(settings, asks, metadata, fl, config.Querier.SearchMaxScanRows)
 	return metadata,
 		metadata.(telemetrytypes.SchemaMetadataStore),
-		siglaketraces.NewStatementBuilder(settings, asks, metadata, fl),
-		refuses[qbtypes.TraceAggregation]("questions about spans of AI, yet"),
-		siglakelogs.NewStatementBuilder(settings, asks, metadata, fl),
+		spans,
+		scopedtracesstatementbuilder.InSiglake(settings, asks, metadata, aistatementbuilder.Scope(), spans, fl),
+		siglakelogs.NewStatementBuilder(settings, asks, metadata, fl, config.Querier.SearchMaxScanRows),
 		refuses[qbtypes.LogAggregation]("audit logs"),
 		siglakemetrics.NewStatementBuilder(settings, asks, metadata, fl),
 		refuses[qbtypes.MetricAggregation]("the cost meter"),
@@ -61,4 +70,21 @@ func newTraceStore(telemetryStore telemetrystore.TelemetryStore, metadata teleme
 		return siglaketraces.NewTraceStore(settings, asks, metadata, fl)
 	}
 	return impltracedetail.NewTraceStore(telemetryStore, metadata, schema, fl)
+}
+
+// newRuleStateHistoryStore gives the alerts' history, which SigNoz keeps in ClickHouse, a place in its own database
+// where there is none.
+func newRuleStateHistoryStore(telemetryStore telemetrystore.TelemetryStore, own sqlstore.SQLStore, metadata telemetrytypes.MetadataStore, settings factory.ProviderSettings) rulestatehistorytypes.Store {
+	if _, ok := siglakestore.Of(telemetryStore); ok {
+		return implrulestatehistory.NewSQLStore(own, metadata, settings.Logger)
+	}
+	return implrulestatehistory.NewStore(telemetryStore, metadata, settings.Logger)
+}
+
+// newMetricsExplorer gives the metrics' own pages, asking Siglake where the telemetry is there.
+func newMetricsExplorer(own metricsexplorer.Module, telemetryStore telemetrystore.TelemetryStore, sqlstore sqlstore.SQLStore) metricsexplorer.Module {
+	if asks, ok := siglakestore.Of(telemetryStore); ok {
+		return implmetricsexplorer.InSiglake(own, asks, sqlstore)
+	}
+	return own
 }
