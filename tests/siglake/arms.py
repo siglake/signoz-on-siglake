@@ -19,8 +19,8 @@ from fixtures import clickhouse, keeper, migrator
 from siglake import workspaces
 
 ACROSS = "host.docker.internal"
-STOCK_IMAGE = os.environ.get("MIRROR_STOCK_IMAGE", "signoz/signoz-community:v0.156.0")
-FORK_IMAGE = os.environ.get("MIRROR_FORK_IMAGE", "signoz-on-siglake:latest")
+STOCK_IMAGE = os.environ.get("MIRROR_STOCK_IMAGE", "signoz/signoz-community:v0.157.0")
+FORK_IMAGE = os.environ.get("MIRROR_FORK_IMAGE", "signoz-on-siglake:v0.157.0")
 COLLECTOR = "signoz/signoz-otel-collector:v0.144.17"
 STATE = pathlib.Path(os.environ.get("MIRROR_STATE", pathlib.Path(tempfile.gettempdir()) / "siglake-mirror"))
 SETTINGS = {
