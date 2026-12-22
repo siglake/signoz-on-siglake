@@ -1,0 +1,250 @@
+"""Are two answers of SigNoz's API the same answer?
+
+`compare(request, stock, other)` gives the differences and the allowances used. An allowance is a way in which two
+right answers may differ; each is named, and counted by whoever keeps the report:
+
+  id          a log record's id is made at random by whichever store took it
+  generated   an id of a thing made through the API (a rule, a dashboard), different in each server
+  ties        rows equal in what they are ordered by stand in another order
+  tie-at-limit  a list cut at its limit holds other rows of the last place, equal in what they are ordered by
+  results     the answers of several queries in another order (stock gives them in any, by the run)
+  points      the points of a series in another order (stock gives those of a formula in any, by the run)
+  alias       `__result_0` where the other says nothing: a formula's, in stock by the run
+  float       two floats within 1e-9 of each other, relatively, and not equal
+  percentile  a percentile within its bound (PERCENTILE), where ClickHouse's is of a sample or of a sketch
+  took        times taken, rows and bytes read, and the like
+"""
+
+import json
+import math
+import re
+from collections import Counter
+from typing import Any
+
+FLOAT = 1e-9
+PERCENTILE = 0.011  # a DDSketch's 1% and the rounding on top of it
+TOOK = {"rowsScanned", "bytesScanned", "durationMs", "createdAt", "updatedAt", "lastObservedAt"}
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+GENERATED = re.compile(r"^([0-9a-z]{32}|eyJ[\w-]+\.[\w-]+\.[\w-]+|[0-9A-Za-z]{27}|[A-Za-z0-9+/_-]{40,}=*)$")  # a session's token, a KSUID, a key
+SETS = ("/api/v1/fields/keys", "/api/v1/fields/values", "/api/v2/metrics/")
+
+
+def is_number(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _percentiles(request: Any) -> bool:
+    text = json.dumps(request) if not isinstance(request, str) else request
+    return bool(re.search(r"\bp(05|10|20|25|50|75|90|95|99|999)\b|quantile|percentile", text))
+
+
+def made_up(a: str, b: str) -> bool:
+    return bool((UUID.match(a) and UUID.match(b)) or (GENERATED.match(a) and GENERATED.match(b)))
+
+
+class Comparison:
+    def __init__(self, request: Any, path: str, asks: bool = True, known: dict[str, str] | None = None) -> None:
+        self.asks, self.known = asks, known or {}
+        self.differences: list[str] = []
+        self.allowed: Counter = Counter()
+        self.ids: dict[str, str] = {}
+        self.percentiles = _percentiles(request)
+        self.path = path
+        self.limits = _limits(request)
+        self.orders = _orders(request)
+
+    def differ(self, where: str, what: str) -> None:
+        self.differences.append(f"{where}: {what}")
+
+    def number(self, a: float, b: float) -> str | None:
+        """The allowance under which two numbers are the same, '' for none needed, None where they are not."""
+        if a == b or (isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b)):
+            return ""
+        most = max(abs(a), abs(b))
+        if (isinstance(a, float) or isinstance(b, float)) and abs(a - b) <= FLOAT * most:
+            return "float"
+        if self.percentiles and abs(a - b) <= PERCENTILE * most:
+            return "percentile"
+        return None
+
+    def made(self, a: str, b: str) -> bool:
+        """Two names made at random for one new thing; an answer about telemetry only repeats what is known."""
+        return not self.asks and made_up(a, b)
+
+    def same(self, a: Any, b: Any) -> bool:
+        """Equal under the allowances, noting nothing: for rows put side by side."""
+        trial = Comparison({}, self.path, self.asks, self.known)
+        trial.percentiles = self.percentiles
+        trial.values("", a, b)
+        return not trial.differences
+
+    def values(self, where: str, a: Any, b: Any) -> None:
+        if is_number(a) and is_number(b):
+            allowance = self.number(a, b)
+            if allowance is None:
+                self.differ(where, f"{a!r} and {b!r}")
+            elif allowance:
+                self.allowed[allowance] += 1
+        elif isinstance(a, dict) and isinstance(b, dict):
+            for key in sorted(set(a) | set(b)):
+                if key == "alias" and {a.get(key), b.get(key)} == {"", "__result_0"}:
+                    self.allowed["alias"] += 1
+                elif key in TOOK:
+                    if a.get(key) != b.get(key):
+                        self.allowed["took"] += 1
+                elif key not in a or key not in b:
+                    self.differ(f"{where}.{key}", f"only {'stock' if key in a else 'the other'} has it: {json.dumps((a if key in a else b)[key])[:200]}")
+                else:
+                    self.values(f"{where}.{key}", a[key], b[key])
+        elif isinstance(a, list) and isinstance(b, list):
+            self.lists(where, a, b)
+        elif isinstance(a, str) and isinstance(b, str) and a != b and self.known.get(a, b if self.made(a, b) else None) == b:
+            self.allowed["generated"] += 1
+        elif a != b or type(a) is not type(b):
+            self.differ(where, f"{json.dumps(a)[:200]} and {json.dumps(b)[:200]}")
+
+    def lists(self, where: str, a: list, b: list) -> None:
+        if len(a) == len(b) and all(self.same(x, y) for x, y in zip(a, b)):
+            for n, (x, y) in enumerate(zip(a, b)):
+                self.values(f"{where}[{n}]", x, y)
+            return
+        if where.endswith(".results") and all(isinstance(x, dict) and "queryName" in x for x in a + b) and {x["queryName"] for x in a} == {x["queryName"] for x in b}:
+            place = {x["queryName"]: x for x in b}
+            for x in a:
+                self.values(f"{where}[{x['queryName']}]", x, place[x["queryName"]])
+            self.allowed["results"] += 1
+        elif where.endswith(".rows"):
+            self.rows(where, a, b)
+        elif where.endswith((".series", ".predictedSeries", ".anomalyScores")):
+            self.series(where, a, b)
+        elif where.endswith(".values") and len(a) == len(b) and all(isinstance(x, dict) and "timestamp" in x for x in a + b):
+            at = lambda point: point["timestamp"]
+            for n, (x, y) in enumerate(zip(sorted(a, key=at), sorted(b, key=at))):
+                self.values(f"{where}[{n}]", x, y)
+            self.allowed["points"] += 1
+        elif where.endswith(".data") and all(isinstance(x, list) for x in a + b):
+            self.table(where, a, b)
+        elif self.path.startswith(SETS) and self.matched(a, b)[1:] == ([], []):
+            self.allowed["ties"] += 1
+        elif len(a) != len(b):
+            self.differ(where, f"{len(a)} items and {len(b)}: {json.dumps(a)[:300]} and {json.dumps(b)[:300]}")
+        else:
+            for n, (x, y) in enumerate(zip(a, b)):
+                self.values(f"{where}[{n}]", x, y)
+
+    def matched(self, a: list, b: list) -> tuple[list, list, list]:
+        """The pairs of equal items whatever their places, and what is left of each side."""
+        exact: dict[str, list] = {}
+        for y in b:
+            exact.setdefault(json.dumps(y, sort_keys=True), []).append(y)
+        pairs, near = [], []
+        for x in a:
+            held = exact.get(json.dumps(x, sort_keys=True))
+            if held:
+                pairs.append((x, held.pop()))
+            else:
+                near.append(x)
+        left, only = [y for held in exact.values() for y in held], []
+        for x in near:
+            for n, y in enumerate(left):
+                if self.same(x, y):
+                    pairs.append((x, left.pop(n)))
+                    break
+            else:
+                only.append(x)
+        return pairs, only, left
+
+    def series(self, where: str, a: list, b: list) -> None:
+        name = lambda s: json.dumps(sorted((label["key"]["name"], str(label["value"])) for label in s.get("labels") or []))
+        by_a, by_b = {name(s): s for s in a}, {name(s): s for s in b}
+        for labels in sorted(set(by_a) ^ set(by_b)):
+            self.differ(where, f"only {'stock' if labels in by_a else 'the other'} has the series {labels}: {json.dumps((by_a.get(labels) or by_b.get(labels))['values'])[:200]}")
+        for labels in by_a:
+            if labels in by_b:
+                self.values(f"{where}{labels}", by_a[labels], by_b[labels])
+        if set(by_a) == set(by_b) and [name(s) for s in a] != [name(s) for s in b]:
+            self.allowed["ties"] += 1
+
+    def rows(self, where: str, a: list, b: list) -> None:
+        """Rows of a list: a log's id is each store's own, and rows of one time come in any order."""
+        spans = any("span_id" in (row.get("data") or {}) and "body" not in row["data"] for row in a + b)
+        bare = lambda row: row if spans else {**row, "data": {k: v for k, v in (row.get("data") or {}).items() if k != "id"}}
+        for side in (a, b):
+            ids = [row["data"]["id"] for row in side if isinstance((row.get("data") or {}).get("id"), str)]
+            if ids and len(set(ids)) != len(ids):
+                self.differ(where, "an id stands twice")
+        bare_a, bare_b = [bare(r) for r in a], [bare(r) for r in b]
+        for x, y in zip(a, b):
+            if not spans and (x.get("data") or {}).get("id") and (y.get("data") or {}).get("id") and self.same(bare(x), bare(y)):
+                self.ids[x["data"]["id"]] = y["data"]["id"]
+                self.allowed["id"] += 1
+        if len(a) == len(b) and all(self.same(x, y) for x, y in zip(bare_a, bare_b)):
+            for n, (x, y) in enumerate(zip(bare_a, bare_b)):
+                self.values(f"{where}[{n}]", x, y)
+            return
+        _, only_a, only_b = self.matched(bare_a, bare_b)
+        self.leftovers(where, a, b, only_a, only_b, lambda r: r.get("timestamp"))
+        if not only_a and not only_b:
+            if self.orders <= {"timestamp", "id"} and [r.get("timestamp") for r in a] != [r.get("timestamp") for r in b]:
+                self.differ(where, f"the same rows in another order of time: {[r.get('timestamp') for r in a][:20]} and {[r.get('timestamp') for r in b][:20]}")
+            else:
+                self.allowed["ties"] += 1
+
+    def table(self, where: str, a: list, b: list) -> None:
+        _, only_a, only_b = self.matched(a, b)
+        self.leftovers(where, a, b, only_a, only_b, lambda r: tuple(x for x in r if is_number(x)))
+        if not only_a and not only_b:
+            numbers = lambda rows: [[x for x in row if is_number(x)] for row in rows]
+            if self.same(numbers(a), numbers(b)):
+                self.allowed["ties"] += 1
+            else:
+                self.differ(where, f"the same rows in another order: {json.dumps(a)[:300]} and {json.dumps(b)[:300]}")
+
+    def leftovers(self, where: str, a: list, b: list, only_a: list, only_b: list, ordered_by: Any) -> None:
+        if not only_a and not only_b:
+            return
+        if len(a) == len(b) and len(a) in self.limits and len(only_a) == len(only_b):
+            last = {ordered_by(a[-1]), ordered_by(b[-1])}
+            if len(last) == 1 and all(ordered_by(r) in last for r in only_a + only_b):
+                self.allowed["tie-at-limit"] += len(only_a)
+                return
+        self.differ(where, f"{len(a)} rows and {len(b)}; {len(only_a)} only in stock {json.dumps(only_a)[:700]}; {len(only_b)} only in the other {json.dumps(only_b)[:700]}")
+
+
+def _limits(request: Any) -> set[int]:
+    found = {100, 10000}  # what SigNoz takes where a list or a grouping says none
+    if isinstance(request, dict):
+        for key, held in request.items():
+            if key == "limit" and isinstance(held, int):
+                found.add(held)
+            else:
+                found |= _limits(held)
+    elif isinstance(request, list):
+        for held in request:
+            found |= _limits(held)
+    return found
+
+
+def _orders(request: Any) -> set[str]:
+    """The names a request orders by."""
+    found = set()
+    if isinstance(request, dict):
+        for key, held in request.items():
+            if key == "order" and isinstance(held, list):
+                found |= {str((o.get("key") or {}).get("name")) for o in held if isinstance(o, dict)}
+            else:
+                found |= _orders(held)
+    elif isinstance(request, list):
+        for held in request:
+            found |= _orders(held)
+    return found
+
+
+def compare(path: str, request: Any, stock: tuple[int, Any], other: tuple[int, Any], asks: bool = True, known: dict[str, str] | None = None) -> Comparison:
+    """Each answer is its status and its body, read as JSON where it is JSON."""
+    held = Comparison(request, path, asks, known)
+    if stock[0] != other[0]:
+        held.differ("status", f"{stock[0]} and {other[0]}: {json.dumps(stock[1])[:400]} and {json.dumps(other[1])[:400]}")
+    else:
+        held.values("", stock[1], other[1])
+    return held

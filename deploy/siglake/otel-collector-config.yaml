@@ -1,0 +1,33 @@
+# SigNoz's own collector, unmodified, sending what it receives to Siglake.
+#
+# SIGLAKE_INGEST is Siglake's OTLP address (http://siglake:4318) and SIGLAKE_WORKSPACE the workspace the query
+# service was told of. A log record is given the attribute `siglake.id`, twelve random hex digits (the last
+# of a UUID): SigNoz pages through logs, and links to them, by an id that its ClickHouse exporter would have made. The
+# id it is shown is the record's time and these digits, so they tell apart only records of one nanosecond.
+receivers:
+  otlp:
+    protocols:
+      grpc: {endpoint: 0.0.0.0:4317, max_recv_msg_size_mib: 64}
+      http: {endpoint: 0.0.0.0:4318, max_request_body_size: 67108864}
+processors:
+  batch: {send_batch_size: 10000, send_batch_max_size: 20000, timeout: 1s}
+  transform/id:
+    error_mode: propagate
+    log_statements:
+      - context: log
+        statements:
+          - set(attributes["siglake.id"], Substring(UUID(), 24, 12)) where attributes["siglake.id"] == nil
+exporters:
+  otlphttp/siglake:
+    endpoint: ${env:SIGLAKE_INGEST}
+    compression: zstd
+    headers: {siglake-workspace: "${env:SIGLAKE_WORKSPACE}"}
+    sending_queue: {num_consumers: 16, queue_size: 1000}
+extensions:
+  health_check: {endpoint: 0.0.0.0:13133}
+service:
+  extensions: [health_check]
+  pipelines:
+    traces: {receivers: [otlp], processors: [batch], exporters: [otlphttp/siglake]}
+    metrics: {receivers: [otlp], processors: [batch], exporters: [otlphttp/siglake]}
+    logs: {receivers: [otlp], processors: [transform/id, batch], exporters: [otlphttp/siglake]}
