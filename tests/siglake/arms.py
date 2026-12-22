@@ -58,9 +58,9 @@ def post(url: str, message, headers: dict[str, str] | None = None) -> None:
 TABLES = {
     "logs": [("signoz_logs", t) for t in ("logs_v2", "logs_v2_resource", "tag_attributes_v2", "logs_attribute_keys", "logs_resource_keys")],
     "traces": [
-        ("signoz_traces", t) for t in ("signoz_index_v3", "traces_v3_resource", "tag_attributes_v2", "span_attributes_keys", "signoz_error_index_v2", "top_level_operations", "trace_summary")
+        ("signoz_traces", t) for t in ("signoz_index_v3", "traces_v3_resource", "tag_attributes_v2", "span_attributes_keys", "signoz_error_index_v2", "top_level_operations", "trace_summary", "dependency_graph_minutes_v2")
     ],
-    "metrics": [("signoz_metrics", t) for t in ("time_series_v4", "samples_v4", "exp_hist", "metadata")],
+    "metrics": [("signoz_metrics", t) for t in ("time_series_v4", "time_series_v4_6hrs", "time_series_v4_1day", "time_series_v4_1week", "samples_v4", "samples_v4_agg_5m", "samples_v4_agg_30m", "exp_hist", "metadata")],
 }
 
 
@@ -132,7 +132,7 @@ class Collector:
 receivers: {{otlp: {{protocols: {{http: {{endpoint: 0.0.0.0:4318}}}}}}}}
 exporters:
   clickhousetraces: {{datasource: "{dsn}/signoz_traces", use_new_schema: true, sending_queue: {{enabled: false}}}}
-  signozclickhousemetrics: {{dsn: "{dsn}/signoz_metrics", sending_queue: {{enabled: false}}}}
+  signozclickhousemetrics: {{dsn: "{dsn}/signoz_metrics", enable_exp_hist: true, sending_queue: {{enabled: false}}}}
   clickhouselogsexporter: {{dsn: "{dsn}/signoz_logs", use_new_schema: true, sending_queue: {{enabled: false}}}}
   metadataexporter: {{dsn: "{dsn}/signoz_metadata", enabled: true, sending_queue: {{enabled: false}}}}
 extensions: {{health_check: {{endpoint: 0.0.0.0:13133}}}}

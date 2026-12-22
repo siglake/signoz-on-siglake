@@ -16,6 +16,7 @@ over. What the fixtures put into its ClickHouse goes to the second as OTLP (`otl
 import json
 import os
 import re
+import threading
 import time
 import types as pytypes
 from typing import Any
@@ -33,13 +34,15 @@ from siglake.compare import compare, made_up
 
 # What asks telemetry; everything else is SigNoz's own business (users, dashboards) and is counted apart.
 TELEMETRY = re.compile(
-    r"/api/v\d+/(?:ai_observability/)?(query_range|query|fields/|metrics|metric/|traces|trace/|infra_monitoring|export_raw_data|third-party-apis|services|service/|dependency_graph|"
-    r"rules/[^/]+/history|listErrors|countErrors|errorFromErrorID|errorFromGroupID|nextPrevErrorIDs|logs(?!/pipelines)|labels?|series|autocomplete|hosts|processes|settings/ttl|disks|variables|substitute_vars)"
+    r"/api/v\d+/(?:ai_observability/)?(query_range|query|fields/|metrics|metric/|traces|trace/|infra_monitoring|export_raw_data|third-party-apis|services|service/|dependency_graph|usage|trace-funnels/analytics|"
+    r"rules/[^/]+/history|listErrors|countErrors|errorFromErrorID|errorFromGroupID|nextPrevErrorIDs|logs(?!/pipelines)|labels?|series|auto_?complete|filter_suggestions|hosts|processes|settings/ttl|disks|variables|substitute_vars|"
+    r"span_percentile|stats$|promoted_paths|integrations/[^/]+/connection_status)"
     r"|/prometheus/|/api/v5/"
 )
 # What a server says only after a while: its rules are looked at every minute at the most, and stock's collector writes
 # the values that go together (`signoz_metadata`) behind its answer. Asked again for so many seconds while the two differ.
 LATER = ((re.compile(r"/rules/[^/]+/history"), 75), (re.compile(r"/fields/values"), 6))
+TAIL = "/api/v3/logs/livetail"
 PASSED_OVER = ("/api/v2/healthz", "/api/v1/health")
 
 
@@ -161,14 +164,15 @@ class Mirror:
             stock = request(session, method, url, **kwargs)
             took = time.monotonic() - began
             base = next((b for b in mirror.twins if url.startswith(b)), None)
-            if base is None or any(url.startswith(base + p) for p in PASSED_OVER) or kwargs.get("stream"):
+            if base is None or any(url.startswith(base + p) for p in PASSED_OVER):
                 return stock
+            if kwargs.get("stream"):
+                return mirror.streamed(request, method, base, url[len(base) :], kwargs, stock) if url.startswith(base + TAIL) else stock
             path = url[len(base) :]
             asks = bool(TELEMETRY.search(path))
             if asks:
                 mirror.arm.settle()
             given = {k: mirror.translated(v) for k, v in kwargs.items()}
-
 
             def ask_other() -> Any:
                 try:
@@ -189,6 +193,43 @@ class Mirror:
             return other if mirror.answer == "other" and asks and other.status_code else stock
 
         return both
+
+    def streamed(self, request: Any, method: str, base: str, path: str, kwargs: dict, stock: Any) -> Any:
+        """An answer without an end. What the test has heard of it when it closes it is held against what the other has
+        said by then or says in the seconds after."""
+        given = {k: self.translated(v) for k, v in kwargs.items()}
+        other = request(requests.Session(), method, self.twins[base] + self.translated(path), **given)
+        heard: list[str] = []
+        other_heard: list[str] = []
+
+        def listen(lines: Any, into: list[str]) -> Any:
+            for line in lines:
+                if line:
+                    into.append(line.decode().removeprefix("data: "))
+                yield line
+
+        def listen_on() -> None:
+            try:
+                for _ in listen(other.iter_lines(), other_heard):
+                    pass
+            except Exception:  # pylint: disable=broad-exception-caught  # it was closed
+                pass
+
+        threading.Thread(target=listen_on, daemon=True).start()
+        lines, close, began = stock.iter_lines, stock.close, time.monotonic()
+
+        def closed() -> None:
+            took, until = time.monotonic() - began, time.monotonic() + 20
+            close()
+            while len(other_heard) < len(heard) and time.monotonic() < until:
+                time.sleep(0.1)
+            time.sleep(1)  # for what the other says too much
+            said = lambda response, all_heard: pytypes.SimpleNamespace(status_code=response.status_code, text="\n".join(all_heard))
+            self.note(True, method, path, kwargs, said(stock, heard), said(other, list(other_heard)), took, time.monotonic() - began, 0)
+
+        stock.iter_lines = lambda *args, **more: listen(lines(*args, **more), heard)
+        stock.close = closed
+        return stock
 
     def translated(self, held: Any, known: dict[str, str] | None = None) -> Any:
         known = self.known if known is None else known
@@ -240,7 +281,7 @@ class Mirror:
             self.known |= held.ids
         line = {
             "test": self.test, "asks": asks, "method": method, "path": path, "status": stock.status_code, "equal": not held.differences,
-            "allowed": dict(held.allowed), "taint": self.taint, "ms": round(took * 1000, 1), "other_ms": round(other_took * 1000, 1),
+            "empty": asks and nothing(said) and nothing(other_said), "allowed": dict(held.allowed), "taint": self.taint, "ms": round(took * 1000, 1), "other_ms": round(other_took * 1000, 1),
         }  # fmt: skip
         if held.differences:
             line |= {"differences": held.differences[:20], "asked": asked, "stock": said, "other": other_said}
@@ -255,6 +296,18 @@ class Mirror:
         for arm in self.arms.values():
             if hasattr(arm, "door"):
                 arm.door.test = item.nodeid
+
+
+def nothing(said: Any) -> bool:
+    """An answer without a value in it: an equal one that shows less than its being equal says."""
+    if isinstance(said, dict) and "data" in said:
+        said = said["data"]
+    if isinstance(said, dict) and isinstance(said.get("data"), dict) and "results" in said["data"]:
+        parts = ("rows", "data", "aggregations", "series")
+        return not any(result.get(part) for result in said["data"]["results"] or [] if isinstance(result, dict) for part in parts)
+    if isinstance(said, dict):
+        return all(nothing(v) if isinstance(v, (dict, list)) else not v or isinstance(v, bool) or k in ("resultType", "type") for k, v in said.items())
+    return not said
 
 
 def _json(text: str) -> Any:

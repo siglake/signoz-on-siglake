@@ -270,7 +270,7 @@ func metrics(first, n int64, tick int64, t time.Time) ([]byte, error) {
 		ms, ok := scopes[place]
 		if !ok {
 			rm := md.ResourceMetrics().AppendEmpty()
-			resource(rm.Resource().Attributes(), int(place)%*services, int(place)/ *services)
+			resource(rm.Resource().Attributes(), int(place)%*services, int(place) / *services)
 			sm := rm.ScopeMetrics().AppendEmpty()
 			sm.Scope().SetName("io.app.meter")
 			ms = sm.Metrics()

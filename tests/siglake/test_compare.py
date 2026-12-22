@@ -105,3 +105,45 @@ def test_what_stock_says_in_any_order():
     said = lambda text: {"error": {"message": text}}
     assert held({}, said("10 for web and 12 for api"), said("12 for api and 10 for web")).differences == []
     assert held({}, said("10 for web"), said("11 for web")).differences
+    warned = lambda *keys: {"warnings": [{"message": f"Key `name` is ambiguous: [{' '.join(keys)}]. Say which"}]}
+    assert held({}, warned("name=a", "name=b"), warned("name=b", "name=a")).allowed == {"words": 1}
+    assert held({}, warned("name=a", "name=b"), warned("name=a")).differences
+
+
+def test_a_level_and_a_member_of_a_group():
+    graph = lambda *spans: {"data": {"spans": [[{"spanId": "root"}], [{"spanId": s} for s in spans]]}}
+    assert held({}, graph("a", "b"), graph("b", "a"), "/api/v3/traces/x/flamegraph").allowed == {"level": 1}
+    assert held({}, graph("a", "b"), graph("b", "c"), "/api/v3/traces/x/flamegraph").differences
+    pods = lambda space, node: {"data": {"records": [{"cpu": 1, "meta": {"space": space, "node": node}}]}}
+    asked = {"json": {"groupBy": [{"name": "space"}]}}
+    path = "/api/v2/infra_monitoring/pods"
+    assert held(asked, pods("s", "n1"), pods("s", "n2"), path).allowed == {"one of a group": 1}
+    assert held(asked, pods("s", "n1"), pods("t", "n1"), path).differences
+    assert held(asked, pods("s", "n1"), pods("s", ""), path).differences
+    assert held({"json": {}}, pods("s", "n1"), pods("s", "n2"), path).differences
+
+
+def test_live_tail_and_the_word_on_bodies():
+    said = lambda *rows: [{"timestamp": t, "data": {"body": b, "id": i}} for t, b, i in rows]
+    path = "/api/v3/logs/livetail"
+    assert held({}, said(("1", "x", "a1"), ("2", "y", "a2")), said(("1", "x", "b1"), ("2", "y", "b2")), path).allowed == {"id": 2}
+    assert held({}, said(("1", "x", "a1"), ("2", "y", "a2")), said(("2", "y", "b2"), ("1", "x", "b1")), path).differences
+    assert held({}, said(("1", "x", "a1")), ["event: error", "refused"], path).differences
+    warned = lambda *texts: {"data": {"warning": {"warnings": [{"message": text} for text in texts]}}}
+    unread = "a name that nobody knows is not looked for inside the JSON of a log's body on Siglake"
+    assert held({}, warned("no key"), warned("no key", unread)).allowed == {"body not looked in": 1}
+    assert held({}, warned("no key"), warned("no", unread)).differences
+
+
+def test_a_statement_is_each_stores_own():
+    shown = lambda sql: {"data": {"compositeQuery": {"A": {"statements": [{"db.statement.query": sql, "db.statement.args": [], "estimate": []}], "warnings": []}}}}
+    path = "/api/v5/query_range/preview"
+    assert held({}, shown("SELECT 1"), shown("select 2"), path).allowed == {"statement": 3}
+    assert held({}, shown("SELECT 1"), shown(""), path).differences
+
+
+def test_two_sketches():
+    asked = lambda name: {"json": {"metricName": name, "spaceAggregation": "p99"}}
+    assert held(asked("exp_histogram"), {"v": 907.031}, {"v": 896.766}).allowed == {"sketch": 1}
+    assert held(asked("exp_histogram"), {"v": 907.031}, {"v": 880.0}).differences
+    assert held(asked("another"), {"v": 907.031}, {"v": 896.766}).differences

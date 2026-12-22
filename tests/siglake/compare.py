@@ -3,7 +3,7 @@
 `compare(request, stock, other)` gives the differences and the allowances used. An allowance is a way in which two
 right answers may differ; each is named, and counted by whoever keeps the report:
 
-  id          a log record's id is made at random by whichever store took it
+  id          a log record's id, and an exception's, is made at random by whichever store took it
   generated   an id of a thing made through the API (a rule, a dashboard), different in each server
   ties        rows equal in what they are ordered by stand in another order
   tie-at-limit  a list cut at its limit holds other rows of the last place, equal in what they are ordered by
@@ -14,7 +14,12 @@ right answers may differ; each is named, and counted by whoever keeps the report
   percentile  a percentile within its bound (PERCENTILE), where ClickHouse's is of a sample or of a sketch
   took        times taken, rows and bytes read, and the like
   merged      in a table made of several queries' answers the columns grouped by name one of the queries, in stock any by the run
-  words       a rejection that names two offenders names them in another order, in stock any by the run
+  words       a rejection that names two offenders, or a warning that names the keys of one name, has them in another
+              order, in stock any by the run
+  no order asked  the rows of a list for which the question asked no order stand in another
+  level       the spans of one level of a flame graph in another order, in stock any by the run
+  one of a group  what a group of pods, nodes or hosts is said to be beside its group's own names is one member's: of those
+              whose newest point is of one time each store takes another
   evaluated   when a rule was looked at: each server looks at its rules at times of its own
 """
 
@@ -27,12 +32,18 @@ from typing import Any
 
 FLOAT = 1e-9
 PERCENTILE = 0.011  # a DDSketch's 1% and the rounding on top of it
+SKETCH = 0.021  # an exponential histogram's percentile: stock reads it from a sketch that is off by 1% at most, the fork from the buckets, off by as much
 TOOK = {"rowsScanned", "bytesScanned", "durationMs", "createdAt", "updatedAt", "lastObservedAt"}
+STATEMENT = {"db.statement.query", "db.statement.args", "estimate", "granules"}
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 WITHIN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 EVALUATED = 120_000  # milliseconds: the tests' rules are looked at every minute at the most
 GENERATED = re.compile(r"^([0-9a-z]{32}|eyJ[\w-]+\.[\w-]+\.[\w-]+|[0-9A-Za-z]{27}|[A-Za-z0-9+/_-]{40,}=*)$")  # a session's token, a KSUID, a key
-SETS = ("/api/v1/fields/keys", "/api/v1/fields/values", "/api/v2/metrics/")
+SETS = (
+    "/api/v1/fields/keys", "/api/v1/fields/values", "/api/v1/ai_observability/fields/", "/api/v2/metrics/", "/api/v1/services", "/api/v2/services", "/api/v1/service/top_level_operations", "/api/v1/dependency_graph", "/api/v1/traces/",
+)  # fmt: skip
+PERCENTILES = re.compile(r"/api/v\d/(services|service/.*|dependency_graph|trace-funnels/.*)$")  # answers with percentiles in them that nobody named
+EXCEPTION_IDS = {"errorId", "nextErrorID", "prevErrorID"}
 
 
 def is_number(x: Any) -> bool:
@@ -53,16 +64,26 @@ def timeless(link: str) -> str:
     return re.sub(r"\b\d{13,19}\b", "T", link)
 
 
+def words(text: str) -> list[str]:
+    return sorted(re.findall(r"[^\s\[\]]+", text))
+
+
 class Comparison:
     def __init__(self, request: Any, path: str, asks: bool = True, known: dict[str, str] | None = None) -> None:
         self.asks, self.known = asks, known or {}
         self.differences: list[str] = []
         self.allowed: Counter = Counter()
         self.ids: dict[str, str] = {}
-        self.percentiles = _percentiles(request)
+        self.percentiles = _percentiles(request) or bool(PERCENTILES.match(path))
+        self.sketches = "exp_hist" in json.dumps(request)  # the tests' exponential histograms, by their names
         self.path = path
         self.limits = _limits(request)
         self.orders = _orders(request)
+        body = request.get("json") if isinstance(request, dict) else None
+        body = body if isinstance(body, dict) else {}
+        self.grouped = {by["name"] for by in body.get("groupBy") or []} if path.startswith("/api/v2/infra_monitoring/") else set()
+        # What the page of exceptions is ordered by, by name.
+        self.ordered = body.get("orderParam")
 
     def differ(self, where: str, what: str) -> None:
         self.differences.append(f"{where}: {what}")
@@ -76,6 +97,8 @@ class Comparison:
             return "float"
         if self.percentiles and abs(a - b) <= PERCENTILE * most:
             return "percentile"
+        if self.percentiles and self.sketches and abs(a - b) <= SKETCH * most:
+            return "sketch"
         return None
 
     def made(self, a: str, b: str) -> bool:
@@ -90,7 +113,7 @@ class Comparison:
     def same(self, a: Any, b: Any) -> bool:
         """Equal under the allowances, noting nothing: for rows put side by side."""
         trial = Comparison({}, self.path, self.asks, self.known)
-        trial.percentiles = self.percentiles
+        trial.percentiles, trial.sketches, trial.grouped = self.percentiles, self.sketches, self.grouped
         trial.values("", a, b)
         return not trial.differences
 
@@ -103,15 +126,25 @@ class Comparison:
                 self.allowed[allowance] += 1
         elif isinstance(a, dict) and isinstance(b, dict):
             for key in sorted(set(a) | set(b)):
-                if key == "alias" and {a.get(key), b.get(key)} == {"", "__result_0"}:
+                if key in STATEMENT and self.path.startswith("/api/v5/query_range/preview"):
+                    # A preview of what a store is asked, in its own language, and what it says of reading for it.
+                    if key == "db.statement.query" and not (a.get(key) and b.get(key)):
+                        self.differ(f"{where}.{key}", "only one has a statement")
+                    self.allowed["statement"] += 1
+                elif key == "alias" and {a.get(key), b.get(key)} == {"", "__result_0"}:
                     self.allowed["alias"] += 1
                 elif key in TOOK:
                     if a.get(key) != b.get(key):
                         self.allowed["took"] += 1
+                elif key in EXCEPTION_IDS and a.get(key) and b.get(key) and a[key] != b[key] and made_up(a[key], b[key]) and self.known.get(a[key], b[key]) == b[key]:
+                    self.ids[a[key]] = b[key]
+                    self.allowed["id"] += 1
                 elif "/history" in self.path and self.evaluated(key, a.get(key), b.get(key)):
                     self.allowed["evaluated"] += 1
                 elif key == "queryName" and a.get("columnType") == b.get("columnType") == "group" and a.get(key) and b.get(key) and a[key] != b[key]:
                     self.allowed["merged"] += 1
+                elif self.grouped and where.endswith(".meta") and key not in self.grouped and a.get(key) and b.get(key) and a[key] != b[key]:
+                    self.allowed["one of a group"] += 1
                 elif key not in a or key not in b:
                     self.differ(f"{where}.{key}", f"only {'stock' if key in a else 'the other'} has it: {json.dumps((a if key in a else b)[key])[:200]}")
                 else:
@@ -120,7 +153,7 @@ class Comparison:
             self.lists(where, a, b)
         elif isinstance(a, str) and isinstance(b, str) and a != b and self.known.get(a, b if self.made(a, b) else None) == b:
             self.allowed["generated"] += 1
-        elif where.endswith(".error.message") and a != b and isinstance(a, str) and isinstance(b, str) and sorted(a.split()) == sorted(b.split()):
+        elif where.endswith((".error.message", "].message")) and a != b and isinstance(a, str) and isinstance(b, str) and words(a) == words(b):
             self.allowed["words"] += 1
         elif a != b or type(a) is not type(b):
             self.differ(where, f"{json.dumps(a)[:200]} and {json.dumps(b)[:200]}")
@@ -137,7 +170,7 @@ class Comparison:
             self.allowed["results"] += 1
         elif where.endswith(".rows"):
             self.rows(where, a, b)
-        elif where.endswith((".series", ".predictedSeries", ".anomalyScores")):
+        elif where.endswith((".series", ".predictedSeries", ".anomalyScores", ".distributions")):
             self.series(where, a, b)
         elif where.endswith(".values") and len(a) == len(b) and all(isinstance(x, dict) and "timestamp" in x for x in a + b):
             at = lambda point: point["timestamp"]
@@ -148,8 +181,10 @@ class Comparison:
             self.allowed["ties"] += 1
         elif where.endswith(".data") and all(isinstance(x, list) for x in a + b):
             self.table(where, a, b)
-        elif self.path.startswith(SETS) and self.matched(a, b)[1:] == ([], []):
+        elif (self.path.startswith(SETS) or (self.path.startswith("/api/v1/listErrors") and self.same(*([x.get(self.ordered) for x in side] for side in (a, b))))) and self.matched(a, b)[1:] == ([], []):
             self.allowed["ties"] += 1
+        elif self.path.endswith("/flamegraph") and self.matched(a, b)[1:] == ([], []):
+            self.allowed["level"] += 1
         elif len(a) != len(b):
             self.differ(where, f"{len(a)} items and {len(b)}: {json.dumps(a)[:300]} and {json.dumps(b)[:300]}")
         else:
@@ -182,7 +217,7 @@ class Comparison:
         name = lambda s: json.dumps(sorted((label["key"]["name"], str(label["value"])) for label in s.get("labels") or []))
         by_a, by_b = {name(s): s for s in a}, {name(s): s for s in b}
         for labels in sorted(set(by_a) ^ set(by_b)):
-            self.differ(where, f"only {'stock' if labels in by_a else 'the other'} has the series {labels}: {json.dumps((by_a.get(labels) or by_b.get(labels))['values'])[:200]}")
+            self.differ(where, f"only {'stock' if labels in by_a else 'the other'} has the series {labels}: {json.dumps(by_a.get(labels) or by_b.get(labels))[:300]}")
         for labels in by_a:
             if labels in by_b:
                 self.values(f"{where}{labels}", by_a[labels], by_b[labels])
@@ -209,7 +244,9 @@ class Comparison:
         _, only_a, only_b = self.matched(bare_a, bare_b)
         self.leftovers(where, a, b, only_a, only_b, lambda r: r.get("timestamp"))
         if not only_a and not only_b:
-            if self.orders <= {"timestamp", "id"} and [r.get("timestamp") for r in a] != [r.get("timestamp") for r in b]:
+            if not self.orders:
+                self.allowed["no order asked"] += 1
+            elif self.orders <= {"timestamp", "id"} and [r.get("timestamp") for r in a] != [r.get("timestamp") for r in b]:
                 self.differ(where, f"the same rows in another order of time: {[r.get('timestamp') for r in a][:20]} and {[r.get('timestamp') for r in b][:20]}")
             else:
                 self.allowed["ties"] += 1
@@ -284,13 +321,42 @@ def _exported(body: Any) -> Any:
     return body
 
 
+def _tags(body: Any) -> Any:
+    """A trace of the first page of traces: a span's attributes are two lists there, names and values, in any order."""
+    if not isinstance(body, list):
+        return body
+    pairs = lambda row: [*row[:7], sorted(zip(row[7], row[8])), *row[9:]]
+    return [part | {"events": [pairs(row) for row in part["events"]]} if isinstance(part, dict) and part.get("events") else part for part in body]
+
+
+UNREAD = "inside the JSON of a log's body"
+
+
+def _unread(held: Comparison, body: Any) -> Any:
+    """The fork's answer without its word that a name nobody knows was not looked for in the bodies, where stock looks."""
+    try:
+        warnings = body["data"]["warning"]["warnings"]
+        kept = [w for w in warnings if UNREAD not in w["message"]]
+    except (KeyError, TypeError):
+        return body
+    if len(kept) == len(warnings):
+        return body
+    held.allowed["body not looked in"] += 1
+    return body | {"data": body["data"] | {"warning": body["data"]["warning"] | {"warnings": kept}}}
+
+
 def compare(path: str, request: Any, stock: tuple[int, Any], other: tuple[int, Any], asks: bool = True, known: dict[str, str] | None = None) -> Comparison:
     """Each answer is its status and its body, read as JSON where it is JSON."""
     held = Comparison(request, path, asks, known)
     if stock[0] != other[0]:
         held.differ("status", f"{stock[0]} and {other[0]}: {json.dumps(stock[1])[:400]} and {json.dumps(other[1])[:400]}")
+    elif "/logs/livetail" in path and all(isinstance(side, list) and all(isinstance(row, dict) for row in side) for side in (stock[1], other[1])):
+        held.orders = {"timestamp", "id"}
+        held.values("", {"rows": stock[1]}, {"rows": other[1]})
     elif "/export_raw_data" in path:
         held.values("", _exported(stock[1]), _exported(other[1]))
+    elif re.match(r"/api/v1/traces/[0-9a-f]+(\?|$)", path):
+        held.values("", _tags(stock[1]), _tags(other[1]))
     else:
-        held.values("", stock[1], other[1])
+        held.values("", stock[1], _unread(held, other[1]))
     return held
