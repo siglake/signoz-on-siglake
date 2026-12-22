@@ -43,6 +43,7 @@ TELEMETRY = re.compile(
 # the values that go together (`signoz_metadata`) behind its answer. Asked again for so many seconds while the two differ.
 LATER = ((re.compile(r"/rules/[^/]+/history"), 75), (re.compile(r"/fields/values"), 6))
 TAIL = "/api/v3/logs/livetail"
+RULES = re.compile(r"/rules(/|$)")
 PASSED_OVER = ("/api/v2/healthz", "/api/v1/health")
 
 
@@ -181,7 +182,7 @@ class Mirror:
                 return mirror.streamed(request, method, base, url[len(base) :], kwargs, stock) if url.startswith(base + TAIL) else stock
             path = url[len(base) :]
             asks = bool(TELEMETRY.search(path))
-            if asks:
+            if asks or RULES.search(path) and method.upper() in ("POST", "PUT", "PATCH"):  # a rule may look at once
                 mirror.arm.settle()
             given = {k: mirror.translated(v) for k, v in kwargs.items()}
             if asks and isinstance(given.get("timeout"), (int, float)):

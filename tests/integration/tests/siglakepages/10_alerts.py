@@ -1,5 +1,7 @@
-"""One rule of each kind that asks the telemetry fires when it should and clears again, on both servers."""
+"""One rule of each kind that asks the telemetry fires when it should and clears again, on both servers, and each tells it."""
 
+import base64
+import json
 import time
 import uuid
 from collections.abc import Callable
@@ -7,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 
 import pytest
+import requests
+from wiremock.resources.mappings import HttpMethods, Mapping, MappingRequest, MappingResponse
 
 from fixtures.logs import Logs
 from fixtures.metrics import Metrics
@@ -51,13 +55,24 @@ def rule(kind: str, channel: str, absent: bool = False) -> dict:
 
 
 @pytest.fixture(name="channel")
-def channel(notification_channel, create_webhook_notification_channel) -> str:
+def channel(notification_channel, make_http_mocks, create_webhook_notification_channel) -> str:
     name = str(uuid.uuid4())
+    make_http_mocks(notification_channel, [Mapping(request=MappingRequest(method=HttpMethods.POST, url=f"/alert/{name}"), response=MappingResponse(status=200, json_body={}), persistent=False)])
     create_webhook_notification_channel(channel_name=name, webhook_url=notification_channel.container_configs["8080"].get(f"/alert/{name}"), send_resolved=True)
     return name
 
 
-def test_each_kind_fires_and_clears(ask: Callable, channel: str, insert_logs, insert_traces, insert_metrics, create_alert_rule) -> None:
+def told_at(receiver, channel: str) -> dict[tuple[str, str], set[str]]:
+    """What came to the channel: the alert's name and state, and the rules that said it, one of each server."""
+    found = requests.post(receiver.host_configs["8080"].get("/__admin/requests/find"), json={"method": "POST", "url": f"/alert/{channel}"}, timeout=10).json()["requests"]
+    out: dict[tuple[str, str], set[str]] = {}
+    for request in found:
+        for alert in json.loads(base64.b64decode(request["bodyAsBase64"]))["alerts"]:
+            out.setdefault((alert["labels"]["alertname"], alert["status"]), set()).add(alert["labels"]["ruleId"])
+    return out
+
+
+def test_each_kind_fires_and_clears(ask: Callable, channel: str, notification_channel, insert_logs, insert_traces, insert_metrics, create_alert_rule) -> None:
     # A rule's window is the two minutes up to the last full one (the suites' servers look without a delay): the records
     # are in it for one minute or two, and then no more. All are of one step of five seconds: of several steps over the
     # target an alert has the value of the first, and stock's come in the order of a hash table.
@@ -90,6 +105,12 @@ def test_each_kind_fires_and_clears(ask: Callable, channel: str, insert_logs, in
             break
     assert all("firing" in states and states[-1] == "inactive" for kind, states in told.items() if kind != "absent"), told
     assert "nodata" in told["absent"], told
+    awaited = {(rule(kind, channel)["alert"], status) for kind in RULES for status in ("firing", "resolved")}
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline and not all(len(told_at(notification_channel, channel).get(one, ())) == 2 for one in awaited):
+        time.sleep(5)
+    came = told_at(notification_channel, channel)
+    assert {one: len(came.get(one, ())) for one in awaited} == dict.fromkeys(awaited, 2), came
     for kind, of in rules.items():
         for part in ("stats", "overall_status", "top_contributors"):
             response = ask("GET", f"/api/v2/rules/{of}/history/{part}", params={"start": since, "end": int(time.time() * 1000)})
