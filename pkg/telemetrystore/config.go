@@ -15,6 +15,9 @@ type Config struct {
 
 	// Clickhouse is the clickhouse configuration
 	Clickhouse ClickhouseConfig `mapstructure:"clickhouse"`
+
+	// Siglake is the configuration of the provider "siglake"
+	Siglake SiglakeConfig `mapstructure:"siglake"`
 }
 
 type ConnectionConfig struct {
@@ -63,6 +66,12 @@ func newConfig() factory.Config {
 		Clickhouse: ClickhouseConfig{
 			DSN:     "tcp://localhost:9000",
 			Cluster: "cluster",
+		},
+		Siglake: SiglakeConfig{
+			Endpoint:     "http://localhost:7280",
+			Workspace:    "default",
+			KeysTTL:      time.Minute,
+			KeysLookback: 24 * time.Hour,
 		},
 	}
 

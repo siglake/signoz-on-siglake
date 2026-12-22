@@ -478,6 +478,11 @@ func (q *builderQuery[T]) executeSkippingRaw(ctx context.Context, query string, 
 		totalBytes += p.Bytes
 		elapsed += p.Elapsed
 	}))
+	ctx = telemetrystore.WithScanned(ctx, func(rows, bytes uint64, took time.Duration) {
+		totalRows += rows
+		totalBytes += bytes
+		elapsed += took
+	})
 
 	rows, err := q.telemetryStore.ClickhouseDB().Query(ctx, query, args...)
 	if err != nil {

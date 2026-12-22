@@ -1,0 +1,87 @@
+package sqlgen
+
+import (
+	"strings"
+	"testing"
+
+	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestLiterals(t *testing.T) {
+	assert.Equal(t, `'it''s \ 1'`, Str(`it's \ 1`))
+	assert.Equal(t, "'a\uFFFDb\uFFFD'", Str("a\x00b\xff"))
+	assert.Equal(t, `"a""b"`, Ident(`a"b`))
+	assert.Equal(t, []string{"3.0", "1e+21", "0.1"}, []string{Double(3), Double(1e21), Double(0.1)})
+	hex, ok := Hex("00ff", 2)
+	assert.True(t, ok)
+	assert.Equal(t, "X'00ff'", hex)
+	for _, not := range []string{"00fg", "00f", "0' OR", ""} {
+		_, ok := Hex(not, 2)
+		assert.False(t, ok, not)
+	}
+}
+
+func TestOnlyWhatIsSealedOpens(t *testing.T) {
+	shape := []Out{{Name: "*/ x", Nullable: true}, {Name: "m", As: AsTexts, From: 4}}
+	sealed := Seal("select '*/ '", shape)
+	sql, got, ok := Open(sealed)
+	require.True(t, ok)
+	assert.Equal(t, "select '*/ '", sql)
+	assert.Equal(t, shape, got)
+	for _, text := range []string{"select 1", "", sealed + " ", " " + sealed, strings.Replace(sealed, "select", "delete", 1), opens + closes + "select 1", opens + ":" + closes + "select 1"} {
+		_, _, ok := Open(text)
+		assert.False(t, ok, text)
+	}
+}
+
+func TestNegatesTerms(t *testing.T) {
+	for expression, want := range map[string]bool{
+		"NOT a = 1":                        true,
+		"a = 1 AND not (b = 2 OR c = 3)":   true,
+		"a NOT IN ('NOT b')":               false,
+		"a not  exists and b NOT LIKE 'x'": false,
+		"a = 'NOT b = 1'":                  false,
+		"NOT 'text'":                       true,
+	} {
+		assert.Equal(t, want, negatesTerms(expression), expression)
+	}
+}
+
+func TestConditions(t *testing.T) {
+	text := Attributes("log_attributes").Text("a'b")
+	column := Column{Kind: Text, SQL: "severity_text", Always: true}
+	for _, test := range []struct {
+		column    Column
+		op        qbtypes.FilterOperator
+		value     any
+		twoValued bool
+	}{
+		{text, qbtypes.FilterOperatorEqual, "x", false},
+		{text, qbtypes.FilterOperatorNotEqual, "x", false},
+		{text, qbtypes.FilterOperatorIn, []any{"x", "it's"}, false},
+		{text, qbtypes.FilterOperatorNotIn, []any{"x"}, false},
+		{column, qbtypes.FilterOperatorEqual, "x", true},
+		{text, qbtypes.FilterOperatorEqual, "x", true},
+		{text, qbtypes.FilterOperatorGreaterThan, 5.0, false},
+		{text, qbtypes.FilterOperatorExists, nil, false},
+	} {
+		sql, err := Condition(test.column, test.op, test.value, test.twoValued)
+		require.NoError(t, err)
+		t.Log(sql)
+		assert.NotContains(t, strings.ReplaceAll(sql, "''", ""), "'a'b'")
+		// A row without the attribute is neither equal nor unequal to a value in SQL, and is unequal in SigNoz.
+		negative := test.op == qbtypes.FilterOperatorNotEqual || test.op == qbtypes.FilterOperatorNotIn
+		if !test.column.Always {
+			assert.Equal(t, negative || test.twoValued, strings.Contains(sql, "coalesce"), sql)
+		}
+	}
+}
+
+func TestGroupsNamed(t *testing.T) {
+	keys := []groupKey{{Selected: Selected{SQL: "a"}}, {Selected: Selected{SQL: "b"}}}
+	assert.Equal(t, "false", amongst(keys, nil))
+	assert.Equal(t, "a in ('1', '2') and b in ('x') and (a || chr(31) || b) in ('1\x1fx', '2\x1fx')", amongst(keys, [][]string{{"1", "x"}, {"2", "x"}}))
+	assert.Equal(t, "a in ('1')", amongst(keys[:1], [][]string{{"1"}, {"1"}}))
+}
