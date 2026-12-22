@@ -57,8 +57,7 @@ func New(settings factory.ProviderSettings, asks store.Store, fl flagger.Flagger
 		asks:    asks,
 		flagger: fl,
 		logs: &records{
-			// SigNoz keeps no list of the attributes that the scopes of logs have.
-			catalog: of("logs", "log_attributes", false),
+			catalog: of("logs", "log_attributes", true),
 			signal:  telemetrytypes.SignalLogs,
 			own:     "log_attributes",
 			source:  logs.Source{},
@@ -93,12 +92,23 @@ func (m *metadata) GetKey(ctx context.Context, orgID valuer.UUID, selector *tele
 	return keys[selector.Name], nil
 }
 
+// here refuses the names and values of audit logs and of the cost meter, stores of SigNoz's paid edition and of its cloud
+// which nothing fills here.
+func here(source telemetrytypes.Source) error {
+	switch source {
+	case telemetrytypes.SourceAudit:
+		return sqlgen.Unsupportedf("audit logs")
+	case telemetrytypes.SourceMeter:
+		return sqlgen.Unsupportedf("the metrics of the cost meter")
+	}
+	return nil
+}
+
 func (m *metadata) GetKeysMulti(ctx context.Context, _ valuer.UUID, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, bool, error) {
 	bySignal := map[telemetrytypes.Signal][]*telemetrytypes.FieldKeySelector{}
 	for _, selector := range selectors {
-		if selector.Source == telemetrytypes.SourceAudit || selector.Source == telemetrytypes.SourceMeter {
-			// Audit logs and the meter are stores of SigNoz's paid edition and of its cloud, filled by neither here.
-			continue
+		if err := here(selector.Source); err != nil {
+			return nil, false, err
 		}
 		switch selector.Signal {
 		case telemetrytypes.SignalLogs, telemetrytypes.SignalTraces, telemetrytypes.SignalMetrics:
@@ -159,6 +169,9 @@ func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKey
 	}
 	var matching []attribute
 	for a := range known {
+		if a.context == telemetrytypes.FieldContextScope && r.signal == telemetrytypes.SignalLogs {
+			continue // SigNoz keeps no list of the attributes that the scopes of logs have
+		}
 		for _, selector := range selectors {
 			if selects(selector, a, r.signal) {
 				matching = append(matching, a)

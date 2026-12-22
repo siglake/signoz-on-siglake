@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,9 @@ const defaultValues = 50
 const longest = 256
 
 func (m *metadata) GetAllValues(ctx context.Context, orgID valuer.UUID, selector *telemetrytypes.FieldValueSelector) (*telemetrytypes.TelemetryFieldValues, bool, error) {
+	if selector.Name == "" {
+		return nil, false, sqlgen.Unsupportedf("the values of every field at once: give the name of one")
+	}
 	each := selector.NameMatchSelectors()
 	if len(each) == 1 {
 		return m.values(ctx, orgID, selector)
@@ -39,8 +43,8 @@ func (m *metadata) GetAllValues(ctx context.Context, orgID valuer.UUID, selector
 }
 
 func (m *metadata) values(ctx context.Context, orgID valuer.UUID, selector *telemetrytypes.FieldValueSelector) (*telemetrytypes.TelemetryFieldValues, bool, error) {
-	if selector.Source == telemetrytypes.SourceAudit || selector.Source == telemetrytypes.SourceMeter {
-		return &telemetrytypes.TelemetryFieldValues{}, true, nil
+	if err := here(selector.Source); err != nil {
+		return nil, false, err
 	}
 	switch selector.Signal {
 	case telemetrytypes.SignalLogs:
@@ -68,21 +72,50 @@ func (m *metadata) values(ctx context.Context, orgID valuer.UUID, selector *tele
 	return all, complete, nil
 }
 
+// holds tells of an attribute, by its name, its set and its type, whether some record since the time may have it. What
+// the catalog has found is trusted when it reaches back that far and knows one of the names; else all are looked for.
+func (r *records) holds(ctx context.Context, startMilli int64, names []string) (func(attribute) bool, error) {
+	known, err := r.All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	some := false
+	for a := range known {
+		some = some || slices.Contains(names, a.name)
+	}
+	covered := r.Covers(time.UnixMilli(startMilli))
+	if !covered {
+		r.Reach(time.UnixMilli(startMilli))
+	}
+	if !some || !covered {
+		return func(attribute) bool { return true }, nil
+	}
+	return func(a attribute) bool { return known[a] }, nil
+}
+
 // places are the columns that a field of this name and context may be read from.
-func (r *records) places(context telemetrytypes.FieldContext, name string) (places []sqlgen.Column, yesOrNo string) {
+func (r *records) places(context telemetrytypes.FieldContext, name string, holds func(attribute) bool) (places []sqlgen.Column, yesOrNo string) {
 	is := func(c telemetrytypes.FieldContext) bool {
 		return context == telemetrytypes.FieldContextUnspecified || context == c
 	}
-	if is(telemetrytypes.FieldContextAttribute) {
-		places = append(places, r.own.Text(name), sqlgen.Column{Kind: sqlgen.Number, SQL: r.own.Whole(name)}, sqlgen.Column{Kind: sqlgen.Number, SQL: r.own.Decimal(name)})
+	has := func(c telemetrytypes.FieldContext, t string) bool {
+		return is(c) && holds(attribute{c, name, dataType(t)})
+	}
+	if has(telemetrytypes.FieldContextAttribute, "string") {
+		places = append(places, r.own.Text(name))
+	}
+	if has(telemetrytypes.FieldContextAttribute, "float64") {
+		places = append(places, sqlgen.Column{Kind: sqlgen.Number, SQL: r.own.Whole(name)}, sqlgen.Column{Kind: sqlgen.Number, SQL: r.own.Decimal(name)})
+	}
+	if has(telemetrytypes.FieldContextAttribute, "bool") {
 		yesOrNo = r.own.Bool(name).SQL
 	}
-	if is(telemetrytypes.FieldContextResource) {
+	if has(telemetrytypes.FieldContextResource, "string") {
 		if c, err := r.source.Column(qbtypes.QueryInfo{}, &telemetrytypes.TelemetryFieldKey{Name: name, FieldContext: telemetrytypes.FieldContextResource}); err == nil {
 			places = append(places, c)
 		}
 	}
-	if is(telemetrytypes.FieldContextScope) {
+	if has(telemetrytypes.FieldContextScope, "string") {
 		places = append(places, scope.Any(name))
 	}
 	if c, ok := r.fields[name]; ok && is(r.context) {
@@ -134,9 +167,13 @@ func (r *records) values(ctx context.Context, selector *telemetrytypes.FieldValu
 		return selector.FieldDataType == telemetrytypes.FieldDataTypeUnspecified || selector.FieldDataType.TagDataType() == t.TagDataType()
 	}
 	like := sqlgen.Str("%" + sqlgen.LikeText(selector.Value) + "%")
+	holds, err := r.holds(ctx, start, names)
+	if err != nil {
+		return nil, false, err
+	}
 	var each, either []string
 	for _, name := range names {
-		places, yesOrNo := r.places(selector.FieldContext, name)
+		places, yesOrNo := r.places(selector.FieldContext, name, holds)
 		if yesOrNo != "" {
 			either = append(either, yesOrNo+" is not null")
 		}
@@ -260,7 +297,7 @@ func (labels) Traits() qbtypes.Traits { return qbtypes.Traits{UnknownKey: qbtype
 
 // related are the values that a field has in the records that a filter leaves.
 func (m *metadata) related(ctx context.Context, orgID valuer.UUID, selector *telemetrytypes.FieldValueSelector) ([]string, bool, error) {
-	if selector.ExistingQuery == "" || selector.Source == telemetrytypes.SourceAudit {
+	if selector.ExistingQuery == "" {
 		return nil, true, nil
 	}
 	var from *records
@@ -290,20 +327,42 @@ func (m *metadata) related(ctx context.Context, orgID valuer.UUID, selector *tel
 	source := labels{from}
 	info := querybuilder.NewQueryInfo(ctx, orgID, m.flagger, selector.Signal, nil, 0, 0)
 
+	start := selector.StartUnixMilli
+	if start == 0 && from.Lookback > 0 {
+		start = time.Now().Add(-from.Lookback).UnixMilli()
+	}
+
 	// The first spelling that has a value, and of each the resource's before the record's own.
 	var reads []string
-	for _, name := range telemetrymetadata.Spellings(ctx, orgID, m.flagger, selector.Signal, selector) {
+	names := telemetrymetadata.Spellings(ctx, orgID, m.flagger, selector.Signal, selector)
+	holds, err := from.holds(ctx, start, names)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, name := range names {
 		contexts := []telemetrytypes.FieldContext{selector.FieldContext}
 		if selector.FieldContext != telemetrytypes.FieldContextAttribute && selector.FieldContext != telemetrytypes.FieldContextResource {
 			contexts = []telemetrytypes.FieldContext{telemetrytypes.FieldContextResource, telemetrytypes.FieldContextAttribute}
 		}
 		for _, context := range contexts {
+			if !slices.ContainsFunc(mapTypes[1:], func(t string) bool { return holds(attribute{context, name, dataType(t)}) }) {
+				if !holds(attribute{context, name, dataType(mapTypes[0])}) {
+					continue
+				}
+				if context == telemetrytypes.FieldContextAttribute {
+					reads = append(reads, from.own.Text(name).SQL)
+					continue
+				}
+			}
 			c, err := source.Column(info, &telemetrytypes.TelemetryFieldKey{Name: name, FieldContext: context})
 			if err != nil {
 				return nil, false, err
 			}
 			reads = append(reads, c.SQL)
 		}
+	}
+	if len(reads) == 0 {
+		return nil, true, nil
 	}
 	value := reads[0]
 	if len(reads) > 1 {
@@ -313,10 +372,6 @@ func (m *metadata) related(ctx context.Context, orgID valuer.UUID, selector *tel
 		value = "coalesce(" + strings.Join(reads, ", ") + ")"
 	}
 
-	start := selector.StartUnixMilli
-	if start == 0 && from.Lookback > 0 {
-		start = time.Now().Add(-from.Lookback).UnixMilli()
-	}
 	conds := append(since(start, selector.EndUnixMilli), value+" <> ''", fmt.Sprintf("octet_length(%s) <= %d", value, longest))
 	if selector.Value != "" {
 		// A row counts where any of its spellings and places has the text, though the first is what is shown.

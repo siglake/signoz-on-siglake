@@ -28,6 +28,19 @@ type Kept[K comparable, V any] struct {
 	mu    sync.Mutex
 	found map[K]V
 	at    time.Time
+	since time.Time
+	// reaching is set while Reach reads.
+	reaching bool
+}
+
+// longestReach is the time that one reading of older records may take.
+const longestReach = 10 * time.Minute
+
+// Covers reports whether what was found is of all the records since a time.
+func (k *Kept[K, V]) Covers(from time.Time) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.found != nil && !from.Before(k.since)
 }
 
 // All gives everything that was found. It is not to be changed.
@@ -43,8 +56,9 @@ func (k *Kept[K, V]) All(ctx context.Context) (map[K]V, error) {
 	if k.Lookback > 0 {
 		from = now.Add(-k.Lookback)
 	}
-	known := map[K]V{}
+	known, since := map[K]V{}, from
 	if keeps {
+		since = k.since
 		from = k.at.Add(-overlap)
 		for key, value := range k.found {
 			known[key] = value
@@ -53,6 +67,36 @@ func (k *Kept[K, V]) All(ctx context.Context) (map[K]V, error) {
 	if err := k.Read(ctx, from, known); err != nil {
 		return nil, err
 	}
-	k.found, k.at = known, now
+	k.found, k.at, k.since = known, now, since
 	return known, nil
+}
+
+// Reach has the older records since a time read as well, beside whoever asks: what they have is known to the questions
+// that come after. A question about last week does so once.
+func (k *Kept[K, V]) Reach(from time.Time) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.TTL < time.Second || k.found == nil || k.reaching || !from.Before(k.since) {
+		return
+	}
+	k.reaching = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), longestReach)
+		defer cancel()
+		older := map[K]V{}
+		err := k.Read(ctx, from, older)
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		k.reaching = false
+		if err != nil {
+			return // the next question of that age asks again
+		}
+		for key, value := range k.found {
+			older[key] = value
+		}
+		k.found = older
+		if from.Before(k.since) {
+			k.since = from
+		}
+	}()
 }
