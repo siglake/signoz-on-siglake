@@ -41,6 +41,11 @@ func (f *TraceTimeRangeFinder) GetTraceTimeRangeMulti(ctx context.Context, trace
 		cleanedIDs[i] = strings.Trim(id, "'\"")
 	}
 
+	if store, ok := f.telemetryStore.(telemetrystore.TraceTimes); ok {
+		first, last, exists, err := store.TraceTimes(ctx, cleanedIDs)
+		return max(first-1_000_000_000, 0), last + 1_000_000_000, exists, err
+	}
+
 	placeholders := make([]string, len(cleanedIDs))
 	args := make([]any, len(cleanedIDs))
 	for i, id := range cleanedIDs {

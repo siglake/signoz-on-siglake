@@ -1,0 +1,93 @@
+package traces
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
+	"github.com/SigNoz/signoz/pkg/siglake/store"
+)
+
+// Operation is a name of spans at which traces enter a service: they have no parent, or one of another service.
+type Operation struct{ Service, Name string }
+
+// Operations finds them, with the time of the last span of each. ClickHouse has a table of these, filled as spans are
+// written, for which a parent counts only when it came in one block with its child; here it counts whenever it came.
+type Operations struct {
+	kept store.Kept[Operation, int64]
+}
+
+// OperationsOf gives those of a store.
+func OperationsOf(asks store.Store) *Operations {
+	return asks.Shared("operations", func() any {
+		return &Operations{store.Kept[Operation, int64]{Keeping: asks.Keeping(), Read: func(ctx context.Context, from time.Time, into map[Operation]int64) error {
+			return read(ctx, asks, from, into)
+		}}}
+	}).(*Operations)
+}
+
+// parents is how long before a span its parent is looked for.
+const parents = time.Hour
+
+func read(ctx context.Context, asks store.Store, from time.Time, into map[Operation]int64) error {
+	child, parent := "true", "true"
+	if !from.IsZero() {
+		child = fmt.Sprintf("timestamp_ns >= %d", from.UnixNano())
+		parent = fmt.Sprintf("timestamp_ns >= %d", from.Add(-parents).UnixNano())
+	}
+	table := asks.Table("traces")
+	asked, err := asks.Ask(ctx, fmt.Sprintf(`select service_name, span_name, max(timestamp_ns) from %[1]s where %[2]s and parent_span_id is null group by 1, 2
+union all select c.service_name, c.span_name, max(c.timestamp_ns) from (select trace_id, parent_span_id, service_name, span_name, timestamp_ns from %[1]s where %[2]s and parent_span_id is not null) c
+join (select trace_id, span_id, service_name from %[1]s where %[3]s) p on c.trace_id = p.trace_id and c.parent_span_id = p.span_id where c.service_name <> p.service_name group by 1, 2`, table, child, parent))
+	if err != nil {
+		return err
+	}
+	defer asked.Close()
+	for asked.Next() {
+		var found Operation
+		var last int64
+		if err := asked.Scan(&found.Service, &found.Name, &last); err != nil {
+			return err
+		}
+		into[found] = max(into[found], last)
+	}
+	return asked.Err()
+}
+
+// Since gives the operations with a span at or after a time, in nanoseconds.
+func (o *Operations) Since(ctx context.Context, start uint64) ([]Operation, error) {
+	all, err := o.kept.All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var since []Operation
+	for operation, last := range all {
+		if uint64(last) >= start {
+			since = append(since, operation)
+		}
+	}
+	slices.SortFunc(since, func(a, b Operation) int {
+		return cmp.Or(cmp.Compare(a.Service, b.Service), cmp.Compare(a.Name, b.Name))
+	})
+	return since, nil
+}
+
+// Among is the condition that a span is of one of the operations.
+func Among(operations []Operation) string {
+	if len(operations) == 0 {
+		return "false"
+	}
+	names, seen := []string{}, map[string]bool{}
+	both := make([]string, len(operations))
+	for i, operation := range operations {
+		if !seen[operation.Name] {
+			seen[operation.Name] = true
+			names = append(names, operation.Name)
+		}
+		both[i] = operation.Service + "\x1f" + operation.Name
+	}
+	return fmt.Sprintf("span_name in (%s) and (service_name || chr(31) || span_name) in (%s)", sqlgen.Strs(names), sqlgen.Strs(both))
+}
