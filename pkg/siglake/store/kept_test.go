@@ -49,3 +49,21 @@ func TestKeptOfNothing(t *testing.T) {
 	assert.True(t, k.Covers(time.UnixMilli(0)), "all of it was read")
 	k.Reach(time.UnixMilli(0))
 }
+
+func TestTold(t *testing.T) {
+	asked := 0
+	ask := func(k *Told[int], question string, keep bool) int {
+		answer, err := k.Of(question, func() (int, bool, error) { asked++; return asked, keep, nil })
+		require.NoError(t, err)
+		return answer
+	}
+	k := &Told[int]{Keeping: Keeping{TTL: time.Minute}}
+	assert.Equal(t, 1, ask(k, "nothing", false))
+	assert.Equal(t, 2, ask(k, "nothing", true), "what is not to be kept is asked again")
+	assert.Equal(t, 2, ask(k, "nothing", true))
+	assert.Equal(t, 3, ask(k, "another", true))
+
+	k = &Told[int]{Keeping: Keeping{TTL: time.Nanosecond}}
+	ask(k, "a", true)
+	assert.Equal(t, 5, ask(k, "a", true), "nothing is kept in the tests")
+}

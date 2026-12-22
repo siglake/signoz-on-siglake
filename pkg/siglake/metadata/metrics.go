@@ -331,8 +331,21 @@ var spans = map[string]uint64{
 	metricstelemetryschema.TimeseriesV41weekLocalTableName: uint64((7 * 24 * time.Hour).Milliseconds()),
 }
 
-// named are the metrics of the names between two times in milliseconds, those of SigNoz's making as well.
+// named are the metrics of the names between two times in milliseconds, those of SigNoz's making as well. What metrics
+// are is kept as long as the names of their labels: every panel of a dashboard asks it before its question, about hours
+// begun and ended. That one is not there is not kept.
 func (m *metadata) named(ctx context.Context, start, end uint64, names []string) (map[string][]metrics.Named, error) {
+	return m.told.Of(fmt.Sprintf("%d %d %q", start, end, names), func() (map[string][]metrics.Named, bool, error) {
+		found, err := m.namedNow(ctx, start, end, names)
+		all := true
+		for _, name := range names {
+			all = all && len(found[name]) > 0
+		}
+		return found, all, err
+	})
+}
+
+func (m *metadata) namedNow(ctx context.Context, start, end uint64, names []string) (map[string][]metrics.Named, error) {
 	conds := []string{metrics.NamedIn(metrics.StoredNames(names...))}
 	if start != 0 {
 		conds = append(conds, fmt.Sprintf("timestamp_ns >= %d", start*1e6))
@@ -411,7 +424,7 @@ func (m *metadata) FetchLastSeenInfoMulti(ctx context.Context, _ valuer.UUID, na
 	if len(names) == 0 {
 		return last, nil
 	}
-	found, err := m.named(ctx, 0, 0, names)
+	found, err := m.namedNow(ctx, 0, 0, names) // which is asked of a metric that was not found
 	if err != nil {
 		return nil, err
 	}

@@ -100,3 +100,41 @@ func (k *Kept[K, V]) Reach(from time.Time) {
 		}
 	}()
 }
+
+// Told keeps the answers of single questions by their text for as long as Kept keeps what it found.
+type Told[V any] struct {
+	Keeping
+
+	mu   sync.Mutex
+	told map[string]told[V]
+}
+
+type told[V any] struct {
+	answer V
+	at     time.Time
+}
+
+// mostTold is how many answers are kept.
+const mostTold = 4096
+
+// Of gives the answer to a question, which find finds and says whether to keep.
+func (k *Told[V]) Of(question string, find func() (answer V, keep bool, err error)) (V, error) {
+	k.mu.Lock()
+	held, ok := k.told[question]
+	k.mu.Unlock()
+	if ok && time.Since(held.at) < k.TTL {
+		return held.answer, nil
+	}
+	at := time.Now()
+	answer, keep, err := find()
+	if err != nil || !keep || k.TTL < time.Second {
+		return answer, err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.told == nil || len(k.told) >= mostTold {
+		k.told = map[string]told[V]{}
+	}
+	k.told[question] = told[V]{answer, at}
+	return answer, nil
+}

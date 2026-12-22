@@ -9,6 +9,7 @@ import (
 	"github.com/SigNoz/signoz/pkg/factory"
 	"github.com/SigNoz/signoz/pkg/flagger"
 	"github.com/SigNoz/signoz/pkg/siglake/logs"
+	"github.com/SigNoz/signoz/pkg/siglake/metrics"
 	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	"github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/siglake/traces"
@@ -27,6 +28,7 @@ type metadata struct {
 	traces  *records
 	// metrics is what the related values of metrics' labels are read with, and no more.
 	metrics *records
+	told    *store.Told[map[string][]metrics.Named]
 }
 
 // records are what the fields of one signal are and where the table has them.
@@ -52,6 +54,7 @@ func New(settings factory.ProviderSettings, asks store.Store, fl flagger.Flagger
 		return newCatalog(asks, table, sets...)
 	}
 	return &metadata{
+		told:    &store.Told[map[string][]metrics.Named]{Keeping: asks.Keeping()},
 		metrics: &records{catalog: of("metrics", "point_attributes", false), signal: telemetrytypes.SignalMetrics, own: "point_attributes"},
 		logger:  factory.NewScopedProviderSettings(settings, "github.com/SigNoz/signoz/pkg/siglake/metadata").Logger(),
 		asks:    asks,

@@ -68,6 +68,8 @@ type Part struct {
 	label string
 	// labels and values are lists, SQL, of a label's values and of the points' values for each.
 	labels, values string
+	// buckets are those lists of a histogram, one by one.
+	buckets []bucket
 }
 
 func literals(names []string) string { return sqlgen.Strs(names) }
@@ -188,6 +190,9 @@ func made(of, suffix, kind string, bounds []float64) (Part, bool) {
 			counts = append(counts, fmt.Sprintf("cast(%s as double)", under))
 		}
 		names, counts = append(names, "+Inf"), append(counts, "cast(count as double)")
+		for i := range names {
+			p.buckets = append(p.buckets, bucket{names[i], counts[i]})
+		}
 		p.labels, p.values = "make_array("+sqlgen.Strs(names)+")", "make_array("+strings.Join(counts, ", ")+")"
 		return p, true
 	case ".quantile":

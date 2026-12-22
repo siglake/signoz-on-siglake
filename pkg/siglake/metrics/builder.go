@@ -290,34 +290,50 @@ func (q *question) points(ctx context.Context) (sql string, series []string, err
 
 // over is what the points of one series in one step come to. A rate's are added up where they are changes, and the
 // last of them is taken, as the greatest, where they are counts so far.
-func over(aggregation metrictypes.TimeAggregation, temporality string) string {
+func over(v string, aggregation metrictypes.TimeAggregation, temporality string) string {
 	switch aggregation {
 	case metrictypes.TimeAggregationLatest:
-		return "last_value(v order by at)"
+		return "last_value(" + v + " order by at)"
 	case metrictypes.TimeAggregationSum:
-		return "sum(v)"
+		return "sum(" + v + ")"
 	case metrictypes.TimeAggregationAvg:
-		return "avg(v)"
+		return "avg(" + v + ")"
 	case metrictypes.TimeAggregationMin:
-		return "min(v)"
+		return "min(" + v + ")"
 	case metrictypes.TimeAggregationMax:
-		return "max(v)"
+		return "max(" + v + ")"
 	case metrictypes.TimeAggregationCount:
-		return "cast(count(v) as double)"
+		return "cast(count(" + v + ") as double)"
 	case metrictypes.TimeAggregationCountDistinct:
-		return "cast(count(distinct v) as double)"
+		return "cast(count(distinct " + v + ") as double)"
 	}
 	switch temporality {
 	case "delta", "unspecified":
-		return "sum(v)"
+		return "sum(" + v + ")"
 	case "cumulative":
-		return "max(v)"
+		return "max(" + v + ")"
 	}
-	return fmt.Sprintf("case when t = %d then sum(v) else max(v) end", delta)
+	return fmt.Sprintf("case when t = %[1]d then sum(%[2]s) else max(%[2]s) end", delta, v)
+}
+
+// temporality is that of the points as the steps take it, empty where they are of both kinds.
+func (q *question) temporality() string {
+	switch q.agg.Temporality {
+	case metrictypes.Multiple:
+		return ""
+	case metrictypes.Delta, metrictypes.Cumulative:
+		return q.agg.Temporality.StringValue()
+	}
+	return "unspecified"
 }
 
 // spatial gives ts, the groups and value: a number a group and step.
 func (q *question) spatial(ctx context.Context) (string, error) {
+	if ok, err := q.sideBySide(ctx); err != nil {
+		return "", err
+	} else if ok {
+		return q.buckets(ctx)
+	}
 	points, series, err := q.points(ctx)
 	if err != nil {
 		return "", err
@@ -325,22 +341,15 @@ func (q *question) spatial(ctx context.Context) (string, error) {
 	groups := q.groups()
 	if qbtypes.CanShortCircuitDelta(q.agg) {
 		// What the series come to in a step is what their points do.
-		value := over(q.agg.TimeAggregation, "delta")
+		value := over("v", q.agg.TimeAggregation, "delta")
 		if q.agg.TimeAggregation == metrictypes.TimeAggregationRate {
 			value = fmt.Sprintf("%s / %d", value, q.step)
 		}
 		return fmt.Sprintf("select ts%s, %s as value from (%s) group by %s", comma(groups), value, points, list([]string{"ts"}, groups)), nil
 	}
 
-	temporality := q.agg.Temporality.StringValue()
-	switch q.agg.Temporality {
-	case metrictypes.Multiple:
-		temporality = ""
-	case metrictypes.Delta, metrictypes.Cumulative:
-	default:
-		temporality = "unspecified"
-	}
-	each := fmt.Sprintf("select %s, %s as v from (%s) group by %s", list([]string{"ts"}, groups, series), over(q.agg.TimeAggregation, temporality), points, list([]string{"ts"}, groups, series))
+	temporality := q.temporality()
+	each := fmt.Sprintf("select %s, %s as v from (%s) group by %s", list([]string{"ts"}, groups, series), over("v", q.agg.TimeAggregation, temporality), points, list([]string{"ts"}, groups, series))
 	if q.agg.TimeAggregation == metrictypes.TimeAggregationRate || q.agg.TimeAggregation == metrictypes.TimeAggregationIncrease {
 		each = q.changes(each, temporality, groups, series)
 	}
@@ -367,11 +376,16 @@ func (q *question) changes(each, temporality string, groups, series []string) st
 	if temporality == "delta" {
 		return fmt.Sprintf("select ts%s, v%s as v from (%s)", comma(groups), perStep, each)
 	}
-	grown := fmt.Sprintf("case when lag(v) over w is null then null when v < lag(v) over w then v%[1]s else (v - lag(v) over w)%[1]s end", perSecond)
+	return fmt.Sprintf("select ts%s, %s as v from (%s) window w as (partition by %s order by ts)", comma(groups), grown("v", "lag(v) over w", temporality, perStep, perSecond), each, list(series))
+}
+
+// grown is what v has grown by since the step before.
+func grown(v, before, temporality, perStep, perSecond string) string {
+	sql := fmt.Sprintf("case when %[2]s is null then null when %[1]s < %[2]s then %[1]s%[3]s else (%[1]s - %[2]s)%[3]s end", v, before, perSecond)
 	if temporality == "" {
-		grown = fmt.Sprintf("case when t = %d then v%s else %s end", delta, perStep, grown)
+		sql = fmt.Sprintf("case when t = %d then %s%s else %s end", delta, v, perStep, sql)
 	}
-	return fmt.Sprintf("select ts%s, %s as v from (%s) window w as (partition by %s order by ts)", comma(groups), grown, each, list(series))
+	return sql
 }
 
 func comma(columns []string) string {
