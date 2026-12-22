@@ -147,3 +147,37 @@ def test_two_sketches():
     assert held(asked("exp_histogram"), {"v": 907.031}, {"v": 896.766}).allowed == {"sketch": 1}
     assert held(asked("exp_histogram"), {"v": 907.031}, {"v": 880.0}).differences
     assert held(asked("another"), {"v": 907.031}, {"v": 896.766}).differences
+
+
+def test_a_span_without_a_trace():
+    assert held({}, {"trace_id": "\0" * 32}, {"trace_id": ""}).allowed == {"no trace": 1}
+    assert held({}, {"trace_id": "0" * 32}, {"trace_id": ""}).differences
+    assert not held({}, {"trace_id": ""}, {"trace_id": ""}).allowed
+
+
+def test_bodies_not_looked_in_are_told_of_in_a_preview():
+    said = lambda *warnings: {"data": {"compositeQuery": {"A": {"warnings": list(warnings)}}}}
+    path = "/api/v5/query_range/preview"
+    told = "a name that no record was found to have is not looked for inside the JSON of a log's body on Siglake"
+    assert held({}, said("key `a` not found"), said("key `a` not found", told), path).allowed == {"body not looked in": 1}
+    assert held({}, said("key `a` not found"), said("key `b` not found", told), path).differences
+
+
+def test_a_list_cut_at_its_limit():
+    keys = lambda complete, *names: {"data": {"complete": complete, "keys": {n: [{"name": n}] for n in names}}}
+    assert held({}, keys(False, "a", "b"), keys(False, "a", "c"), "/api/v1/fields/keys").allowed == {"cut": 1}
+    assert held({}, keys(True, "a", "b"), keys(True, "a", "c"), "/api/v1/fields/keys").differences
+    assert held({}, keys(False, "a", "b"), keys(False, "a"), "/api/v1/fields/keys").differences
+    values = lambda complete, *found: {"data": {"complete": complete, "values": {"stringValues": list(found)}}}
+    assert held({}, values(False, "a"), values(False, "b"), "/api/v1/fields/values").allowed == {"cut": 1}
+    assert held({}, values(True, "a"), values(True, "b"), "/api/v1/fields/values").differences
+
+
+def test_what_a_server_makes_of_its_own() -> None:
+    made = lambda name, ends: (200, {"data": {"name": name, "expiresAt": ends}})
+    here, there = made("alpha-copy-08gwnn52", "2026-12-24T21:03:36.991Z"), made("alpha-copy-mbsnxfm9", "2026-12-24T21:03:37.002Z")
+    held = compare("/api/v2/dashboards/1/clone", {}, here, there, asks=False)
+    assert not held.differences and held.allowed == {"generated": 1, "expires": 1}
+    assert len(compare("/api/v2/dashboards/1/clone", {}, here, made("beta-copy-mbsnxfm9", "2026-12-24T21:23:37.002Z"), asks=False).differences) == 2
+    assert len(compare("/api/v2/dashboards/1/clone", {}, here, there).differences) == 2
+    assert compare("/api/v1/version", {}, (200, {"version": ""}), (200, {"version": "v1"}), asks=False).allowed == {"version": 1}

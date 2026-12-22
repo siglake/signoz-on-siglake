@@ -4,7 +4,8 @@
 right answers may differ; each is named, and counted by whoever keeps the report:
 
   id          a log record's id, and an exception's, is made at random by whichever store took it
-  generated   an id of a thing made through the API (a rule, a dashboard), different in each server
+  generated   an id or a name of a thing made through the API (a rule, a dashboard), different in each server
+  version     what each server says its own version is
   ties        rows equal in what they are ordered by stand in another order
   tie-at-limit  a list cut at its limit holds other rows of the last place, equal in what they are ordered by
   results     the answers of several queries in another order (stock gives them in any, by the run)
@@ -12,11 +13,14 @@ right answers may differ; each is named, and counted by whoever keeps the report
   alias       `__result_0` where the other says nothing: a formula's, in stock by the run
   float       two floats within 1e-9 of each other, relatively, and not equal
   percentile  a percentile within its bound (PERCENTILE), where ClickHouse's is of a sample or of a sketch
+  expires     when a link made just now ends, within EXPIRES of each other
   took        times taken, rows and bytes read, and the like
   merged      in a table made of several queries' answers the columns grouped by name one of the queries, in stock any by the run
   words       a rejection that names two offenders, or a warning that names the keys of one name, has them in another
               order, in stock any by the run
   regexp      what an expression engine says of an expression that it cannot read, after SigNoz's own words for it
+  cut         a list of names or values shorter than there are, where the question set a limit and no order
+  no trace    the id of a span that has none: ClickHouse gives a text of zero bytes, Siglake an empty one
   statement   what a preview shows of a store's own SQL and of its estimates
   no order asked  the rows of a list for which the question asked no order stand in another
   level       the spans of one level of a flame graph in another order, in stock any by the run
@@ -30,21 +34,25 @@ import json
 import math
 import re
 from collections import Counter
+from datetime import datetime, timedelta
 from typing import Any
 
 FLOAT = 1e-9
 PERCENTILE = 0.011  # a DDSketch's 1% and the rounding on top of it
 SKETCH = 0.021  # an exponential histogram's percentile: stock reads it from a sketch that is off by 1% at most, the fork from the buckets, off by as much
-TOOK = {"last_observed_at", "rowsScanned", "bytesScanned", "durationMs", "createdAt", "updatedAt", "lastObservedAt"}
+TOOK = {"auth_token.last_observed_at.max.time", "auth_token.last_observed_at.max.time_unix", "rowsScanned", "bytesScanned", "durationMs", "createdAt", "updatedAt", "lastObservedAt"}
 REGEXP = "regular expression does not compile: "
 STATEMENT = {"db.statement.query", "db.statement.args", "estimate", "granules"}
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 WITHIN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+EXPIRES = timedelta(seconds=30)
 EVALUATED = 120_000  # milliseconds: the tests' rules are looked at every minute at the most
 GENERATED = re.compile(r"^([0-9a-z]{32}|eyJ[\w-]+\.[\w-]+\.[\w-]+|[0-9A-Za-z]{27}|[A-Za-z0-9+/_-]{40,}=*)$")  # a session's token, a KSUID, a key
 SETS = (
     "/api/v1/fields/keys", "/api/v1/fields/values", "/api/v1/ai_observability/fields/", "/api/v2/metrics/", "/api/v1/services", "/api/v2/services", "/api/v1/service/top_level_operations", "/api/v1/dependency_graph", "/api/v1/traces/",
+    "/api/v1/user/preferences", "/api/v1/org/preferences", "/api/v2/features",  # which stock gives in any order
 )  # fmt: skip
+SUFFIXED = re.compile(r"^(.+-)[0-9a-z]{8}$")  # a name that the server made of another
 PERCENTILES = re.compile(r"/api/v\d/(services|service/.*|dependency_graph|trace-funnels/.*)$")  # answers with percentiles in them that nobody named
 EXCEPTION_IDS = {"errorId", "nextErrorID", "prevErrorID"}
 
@@ -60,6 +68,18 @@ def _percentiles(request: Any) -> bool:
 
 def made_up(a: str, b: str) -> bool:
     return bool((UUID.match(a) and UUID.match(b)) or (GENERATED.match(a) and GENERATED.match(b)))
+
+
+def named_after_one(a: str, b: str) -> bool:
+    of_a, of_b = SUFFIXED.match(a), SUFFIXED.match(b)
+    return bool(of_a and of_b and of_a[1] == of_b[1])
+
+
+def ends_together(a: Any, b: Any) -> bool:
+    try:
+        return a != b and abs(datetime.fromisoformat(a) - datetime.fromisoformat(b)) <= EXPIRES
+    except (TypeError, ValueError):
+        return False
 
 
 def timeless(link: str) -> str:
@@ -106,7 +126,7 @@ class Comparison:
 
     def made(self, a: str, b: str) -> bool:
         """Two names made at random for one new thing; an answer about telemetry only repeats what is known."""
-        return not self.asks and (made_up(a, b) or (bool(WITHIN.search(a)) and WITHIN.sub("", a) == WITHIN.sub("", b)))
+        return not self.asks and (made_up(a, b) or named_after_one(a, b) or (bool(WITHIN.search(a)) and WITHIN.sub("", a) == WITHIN.sub("", b)))
 
     def evaluated(self, key: str, a: Any, b: Any) -> bool:
         if (key == "unixMilli" or key in ("start", "end") and "/overall_status" in self.path) and is_number(a) and is_number(b):
@@ -134,11 +154,22 @@ class Comparison:
                     if key == "db.statement.query" and not (a.get(key) and b.get(key)):
                         self.differ(f"{where}.{key}", "only one has a statement")
                     self.allowed["statement"] += 1
+                elif key == "keys" and a.get("complete") is b.get("complete") is False and self.path.startswith(SETS) and set(a[key]) != set(b[key]) and sum(map(len, a[key].values())) == sum(map(len, b[key].values())):
+                    # More names than were asked for: each store cuts its list where it likes.
+                    self.allowed["cut"] += 1
+                    for name in set(a[key]) & set(b[key]):
+                        self.values(f"{where}.keys.{name}", a[key][name], b[key][name])
+                elif key == "values" and a.get("complete") is b.get("complete") is False and self.path.startswith(SETS) and a[key] != b[key] and {k: len(v) for k, v in a[key].items()} == {k: len(v) for k, v in b[key].items()}:
+                    self.allowed["cut"] += 1
                 elif key == "alias" and {a.get(key), b.get(key)} == {"", "__result_0"}:
                     self.allowed["alias"] += 1
                 elif key in TOOK:
                     if a.get(key) != b.get(key):
                         self.allowed["took"] += 1
+                elif key == "expiresAt" and not self.asks and ends_together(a.get(key), b.get(key)):
+                    self.allowed["expires"] += 1
+                elif key == "version" and self.path == "/api/v1/version" and {type(a.get(key)), type(b.get(key))} == {str} and a[key] != b[key]:
+                    self.allowed["version"] += 1
                 elif key in EXCEPTION_IDS and a.get(key) and b.get(key) and a[key] != b[key] and made_up(a[key], b[key]) and self.known.get(a[key], b[key]) == b[key]:
                     self.ids[a[key]] = b[key]
                     self.allowed["id"] += 1
@@ -158,6 +189,9 @@ class Comparison:
             self.allowed["generated"] += 1
         elif where.endswith((".error.message", "].message")) and a != b and isinstance(a, str) and isinstance(b, str) and words(a) == words(b):
             self.allowed["words"] += 1
+        elif isinstance(a, str) and a and not a.strip("\0") and b == "":
+            # A span without a trace: ClickHouse's column of a fixed width fills the empty text with zero bytes.
+            self.allowed["no trace"] += 1
         elif where.endswith(".error.message") and isinstance(a, str) and isinstance(b, str) and a.startswith(REGEXP) and b.startswith(REGEXP):
             self.allowed["regexp"] += 1
         elif a != b or type(a) is not type(b):
@@ -339,6 +373,10 @@ UNREAD = "inside the JSON of a log's body"
 
 def _unread(held: Comparison, body: Any) -> Any:
     """The fork's answer without its word that a name nobody knows was not looked for in the bodies, where stock looks."""
+    if held.path.startswith("/api/v5/query_range/preview") and UNREAD in json.dumps(body):
+        held.allowed["body not looked in"] += 1
+        queries = {name: said | {"warnings": [w for w in said["warnings"] if UNREAD not in w]} for name, said in body["data"]["compositeQuery"].items()}
+        return body | {"data": body["data"] | {"compositeQuery": queries}}
     try:
         warnings = body["data"]["warning"]["warnings"]
         kept = [w for w in warnings if UNREAD not in w["message"]]

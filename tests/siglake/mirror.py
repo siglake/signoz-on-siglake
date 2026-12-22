@@ -60,6 +60,7 @@ class Mirror:
         self.twins: dict[str, str] = {}  # address of a stock server: address of the other
         self.known: dict[str, str] = {}  # what stock calls a thing: what the other does
         self.renamed: dict[str, str] = {}  # metrics whose names OTLP cannot carry: a histogram's buckets
+        self.sketches: set[str] = set()  # exponential histograms, of which stock's collector writes all but the sketch
         self.labelled: set[str] = set()  # kinds of telemetry sent for their attributes alone
         self.test = ""
         self.taint: list[str] = []
@@ -115,6 +116,16 @@ class Mirror:
         if self.collector is None:
             self.known |= renamed
         return message, otlp.points(message)
+
+    def exponential(self, records: list) -> tuple[Any, int]:
+        if self.collector is not None:
+            self.sketches |= {record.metric_name for record in records}
+        return otlp.exponential_request(records), len(records)
+
+    def unsketched(self, said: Any) -> list[str]:
+        """Stock has nothing to a percentile of an exponential histogram that its own collector wrote."""
+        told = json.dumps(said) if self.sketches else ""
+        return [f"no sketch in stock: {name}" for name in sorted(self.sketches) if f"metric {name} has never been received" in told]
 
     def forgetting(self, kind: str, truncate: Any) -> Any:
         def both(*args: Any, **kwargs: Any) -> Any:
@@ -173,6 +184,9 @@ class Mirror:
             if asks:
                 mirror.arm.settle()
             given = {k: mirror.translated(v) for k, v in kwargs.items()}
+            if asks and isinstance(given.get("timeout"), (int, float)):
+                # What the test gives stock is no judgement of the other: how long each took is in the report.
+                given["timeout"] = max(given["timeout"], 60)
 
             def ask_other() -> Any:
                 try:
@@ -281,7 +295,7 @@ class Mirror:
             self.known |= held.ids
         line = {
             "test": self.test, "asks": asks, "method": method, "path": path, "status": stock.status_code, "equal": not held.differences,
-            "empty": asks and nothing(said) and nothing(other_said), "allowed": dict(held.allowed), "taint": self.taint, "ms": round(took * 1000, 1), "other_ms": round(other_took * 1000, 1),
+            "empty": asks and nothing(said) and nothing(other_said), "allowed": dict(held.allowed), "taint": self.taint + self.unsketched(said), "ms": round(took * 1000, 1), "other_ms": round(other_took * 1000, 1),
         }  # fmt: skip
         if held.differences:
             line |= {"differences": held.differences[:20], "asked": asked, "stock": said, "other": other_said}
@@ -350,7 +364,7 @@ def install() -> Mirror:
     if mirror.feed == "otlp":  # the collector's exporter finds them among the spans
         traces.insert_top_level_operations_to_clickhouse = lambda conn, operations: None
     metrics.insert_metrics_to_clickhouse = mirror.sending("metrics", metrics.insert_metrics_to_clickhouse, mirror.metrics)
-    metrics.insert_exp_histogram_metrics_to_clickhouse = mirror.sending("metrics", metrics.insert_exp_histogram_metrics_to_clickhouse, lambda r: (otlp.exponential_request(r), len(r)))
+    metrics.insert_exp_histogram_metrics_to_clickhouse = mirror.sending("metrics", metrics.insert_exp_histogram_metrics_to_clickhouse, mirror.exponential)
     metadata = fixtures.metadata
     metadata.insert_attributes_metadata_to_clickhouse = mirror.labelling(metadata.insert_attributes_metadata_to_clickhouse)
     metadata.truncate_attributes_metadata_table = mirror.unlabelling(metadata.truncate_attributes_metadata_table)
