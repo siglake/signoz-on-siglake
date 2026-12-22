@@ -158,7 +158,7 @@ type Source struct {
 
 var _ sqlgen.Source = Source{}
 
-func (Source) Column(_ qbtypes.QueryInfo, key *telemetrytypes.TelemetryFieldKey) (sqlgen.Column, error) {
+func (Source) Column(q qbtypes.QueryInfo, key *telemetrytypes.TelemetryFieldKey) (sqlgen.Column, error) {
 	switch key.FieldContext {
 	case telemetrytypes.FieldContextResource:
 		if key.Name == "service.name" {
@@ -194,6 +194,10 @@ func (Source) Column(_ qbtypes.QueryInfo, key *telemetrytypes.TelemetryFieldKey)
 		}
 		if c, ok := Columns[name]; ok {
 			return c, nil
+		}
+		// SigNoz says of some of its own columns why they are no field: they hold a map.
+		if _, err := tracestelemetryschema.NewStorage(nil).Read(context.Background(), q, key); errors.Ast(err, errors.TypeInvalidInput) {
+			return sqlgen.Column{}, err
 		}
 	}
 	return sqlgen.Column{}, qbtypes.ErrColumnNotFound
