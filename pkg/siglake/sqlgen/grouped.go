@@ -46,7 +46,11 @@ type Grouped struct {
 	Made func(rateInterval uint64) (groups []Selected, results []string)
 }
 
-type Aggregation struct{ Expression, Alias string }
+type Aggregation struct {
+	Expression, Alias string
+	// Moment is the SQL of an aggregation whose result is a time in nanoseconds and is shown as a date.
+	Moment string
+}
 
 // Between is the condition on a record's time.
 func Between(start, end uint64) []string {
@@ -89,6 +93,10 @@ func (g *Grouped) keys(ctx context.Context, warnings *[]string) ([]groupKey, err
 func (g *Grouped) results(ctx context.Context, rateInterval uint64, warnings *[]string) ([]string, error) {
 	results := make([]string, len(g.Aggregations))
 	for i, aggregation := range g.Aggregations {
+		if aggregation.Moment != "" {
+			results[i] = aggregation.Moment
+			continue
+		}
 		made, err := Aggregate(ctx, g.Source, aggregation.Expression, rateInterval, g.Options)
 		if err != nil {
 			return nil, err
@@ -213,6 +221,10 @@ func (g *Grouped) table(p groupedSQL) (string, []Out, error) {
 	for i, result := range p.results {
 		name := fmt.Sprintf("__result_%d", i)
 		selects = append(selects, result+" as "+Ident(name))
+		if i < len(g.Aggregations) && g.Aggregations[i].Moment != "" {
+			shape = append(shape, Out{Name: name, As: AsTime})
+			continue
+		}
 		shape = append(shape, Out{Name: name, Nullable: true})
 	}
 	sql := g.having(fmt.Sprintf("select %s from %s%s%s", strings.Join(selects, ", "), g.From, where(p.conds), grouping(len(p.keys))))

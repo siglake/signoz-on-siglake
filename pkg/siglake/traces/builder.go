@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 
 	"github.com/SigNoz/signoz/pkg/errors"
@@ -132,6 +133,41 @@ func (b *Builder) BuildAmong(ctx context.Context, orgID valuer.UUID, start, end 
 
 const defaultLimit = 100
 
+var (
+	ofTime   = regexp.MustCompile(`(?i)^\s*(\w+)\(\s*(?:span\.)?timestamp\s*\)\s*$`)
+	ofTimeIf = regexp.MustCompile(`(?i)^\s*(min|max|avg|p\d+)If\(\s*(?:span\.)?timestamp\s*,`)
+)
+
+// momentOf is the aggregation of a span's time in a table, empty for any other. The time is a date in ClickHouse, so the
+// first, the last, the middle one and the like are dates, and what makes no time of times is an error there.
+func momentOf(expression string, start uint64) (string, error) {
+	if ofTimeIf.MatchString(expression) {
+		return "", sqlgen.Unsupportedf("the first, last or middle time of the spans that meet a condition: put the condition in the filter")
+	}
+	of := ofTime.FindStringSubmatch(expression)
+	if of == nil {
+		return "", nil
+	}
+	name := strings.ToLower(of[1])
+	function := querybuilder.AggreFuncMap[valuer.NewString(name)]
+	_, level, quantile := strings.Cut(function.FuncName, "quantile(")
+	switch {
+	case name == "min" || name == "max":
+		return fmt.Sprintf("coalesce(%s(timestamp_ns), 0)", name), nil
+	case (name == "avg" || quantile) && !function.Rate:
+		// Counted from the start, so that a decimal has room for the nanoseconds.
+		since := fmt.Sprintf("cast(timestamp_ns - %d as double)", start)
+		sql := fmt.Sprintf("avg(%s)", since)
+		if quantile {
+			sql = sqlgen.Percentile(strings.TrimSuffix(level, ")"), since, "")
+		}
+		return fmt.Sprintf("coalesce(%d + cast(round(%s) as bigint), 0)", start, sql), nil
+	case name == "sum" || function.Rate && name != "rate":
+		return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "%s of a span's time is not a time", name)
+	}
+	return "", nil
+}
+
 // selected is a field of a list. Three of them are of a form that SigNoz makes when it writes a span.
 func selected(key *telemetrytypes.TelemetryFieldKey, name string) sqlgen.Field {
 	if key.FieldContext == telemetrytypes.FieldContextSpan || key.FieldContext == telemetrytypes.FieldContextUnspecified {
@@ -174,7 +210,15 @@ func grouped(ctx context.Context, g *sqlgen.Grouped, query query, requestType qb
 		query, g.Heatmap, g.BucketOptions = counted, field, counted.BucketOptions
 	}
 	for _, aggregation := range query.Aggregations {
-		g.Aggregations = append(g.Aggregations, sqlgen.Aggregation{Expression: aggregation.Expression, Alias: aggregation.Alias})
+		asked := sqlgen.Aggregation{Expression: aggregation.Expression, Alias: aggregation.Alias}
+		if requestType == qbtypes.RequestTypeScalar {
+			moment, err := momentOf(aggregation.Expression, g.Start)
+			if err != nil {
+				return nil, none, err
+			}
+			asked.Moment = moment
+		}
+		g.Aggregations = append(g.Aggregations, asked)
 	}
 	if query.Having != nil && query.Having.Expression != "" {
 		having, err := querybuilder.NewHavingExpressionRewriter().RewriteForTraces(query.Having.Expression, query.Aggregations)
