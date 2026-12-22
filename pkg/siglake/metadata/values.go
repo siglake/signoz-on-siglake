@@ -1,0 +1,368 @@
+package metadata
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/SigNoz/signoz/pkg/errors"
+	"github.com/SigNoz/signoz/pkg/querybuilder"
+	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
+	"github.com/SigNoz/signoz/pkg/telemetrymetadata"
+	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
+	"github.com/SigNoz/signoz/pkg/types/telemetrytypes"
+	"github.com/SigNoz/signoz/pkg/valuer"
+)
+
+const defaultValues = 50
+
+// longest is the length in bytes over which SigNoz's collector does not note an attribute's value.
+const longest = 256
+
+func (m *metadata) GetAllValues(ctx context.Context, orgID valuer.UUID, selector *telemetrytypes.FieldValueSelector) (*telemetrytypes.TelemetryFieldValues, bool, error) {
+	each := selector.NameMatchSelectors()
+	if len(each) == 1 {
+		return m.values(ctx, orgID, selector)
+	}
+	all, complete := make([]*telemetrytypes.TelemetryFieldValues, 0, len(each)), true
+	for _, one := range each {
+		values, whole, err := m.values(ctx, orgID, one)
+		if err != nil {
+			return nil, false, err
+		}
+		all = append(all, values)
+		complete = complete && whole
+	}
+	merged, whole := telemetrymetadata.MergeValues(selector.Limit, all...)
+	return merged, complete && whole, nil
+}
+
+func (m *metadata) values(ctx context.Context, orgID valuer.UUID, selector *telemetrytypes.FieldValueSelector) (*telemetrytypes.TelemetryFieldValues, bool, error) {
+	if selector.Source == telemetrytypes.SourceAudit || selector.Source == telemetrytypes.SourceMeter {
+		return &telemetrytypes.TelemetryFieldValues{}, true, nil
+	}
+	switch selector.Signal {
+	case telemetrytypes.SignalLogs:
+		return m.logs.values(ctx, selector, telemetrymetadata.Spellings(ctx, orgID, m.flagger, selector.Signal, selector))
+	case telemetrytypes.SignalTraces:
+		return m.traces.values(ctx, selector, telemetrymetadata.Spellings(ctx, orgID, m.flagger, selector.Signal, selector))
+	case telemetrytypes.SignalMetrics:
+		return m.metricValues(ctx, orgID, selector)
+	}
+	limit := selector.Limit
+	if limit == 0 {
+		limit = defaultValues
+	}
+	all, complete := &telemetrytypes.TelemetryFieldValues{}, true
+	seen, seenRelated := map[any]bool{}, map[any]bool{}
+	for _, signal := range []telemetrytypes.Signal{telemetrytypes.SignalTraces, telemetrytypes.SignalLogs, telemetrytypes.SignalMetrics} {
+		one := selector.Copy()
+		one.Signal = signal
+		values, whole, err := m.values(ctx, orgID, one)
+		if err != nil {
+			return nil, false, err
+		}
+		complete = telemetrymetadata.AddValues(all, seen, seenRelated, values, limit) && whole && complete
+	}
+	return all, complete, nil
+}
+
+// places are the columns that a field of this name and context may be read from.
+func (r *records) places(context telemetrytypes.FieldContext, name string) (places []sqlgen.Column, yesOrNo string) {
+	is := func(c telemetrytypes.FieldContext) bool {
+		return context == telemetrytypes.FieldContextUnspecified || context == c
+	}
+	if is(telemetrytypes.FieldContextAttribute) {
+		places = append(places, r.own.Text(name), sqlgen.Column{Kind: sqlgen.Number, SQL: r.own.Whole(name)}, sqlgen.Column{Kind: sqlgen.Number, SQL: r.own.Decimal(name)})
+		yesOrNo = r.own.Bool(name).SQL
+	}
+	if is(telemetrytypes.FieldContextResource) {
+		if c, err := r.source.Column(qbtypes.QueryInfo{}, &telemetrytypes.TelemetryFieldKey{Name: name, FieldContext: telemetrytypes.FieldContextResource}); err == nil {
+			places = append(places, c)
+		}
+	}
+	if is(telemetrytypes.FieldContextScope) {
+		places = append(places, scope.Any(name))
+	}
+	if c, ok := r.fields[name]; ok && is(r.context) {
+		places = append(places, c)
+	}
+	return places, yesOrNo
+}
+
+func since(startMilli, endMilli int64) []string {
+	var conds []string
+	if startMilli != 0 {
+		conds = append(conds, fmt.Sprintf("timestamp_ns >= %d", startMilli*1e6))
+	}
+	if endMilli != 0 {
+		conds = append(conds, fmt.Sprintf("timestamp_ns < %d", (endMilli+1)*1e6))
+	}
+	return conds
+}
+
+// values are the values a field has in the records since the start that is asked for, texts and numbers, and true and
+// false for one that is either.
+func (r *records) values(ctx context.Context, selector *telemetrytypes.FieldValueSelector, names []string) (*telemetrytypes.TelemetryFieldValues, bool, error) {
+	if r.signal == telemetrytypes.SignalTraces {
+		if values, ok := telemetrymetadata.SpanScopeValues(selector.Name, selector.Value); ok {
+			return values, true, nil
+		}
+	}
+	limit := selector.Limit
+	if limit == 0 {
+		limit = defaultValues
+	}
+	from := " from " + r.asks.Table(r.table)
+	start := selector.StartUnixMilli
+	if start == 0 && r.Lookback > 0 {
+		start = time.Now().Add(-r.Lookback).UnixMilli()
+	}
+	when := since(start, 0)
+
+	found := &telemetrytypes.TelemetryFieldValues{}
+	known := telemetrymetadata.IsBool(selector, r.static...)
+	if known {
+		found.BoolValues = telemetrymetadata.BoolValues(selector.Value)
+		if selector.FieldDataType == telemetrytypes.FieldDataTypeBool {
+			return found, true, nil
+		}
+	}
+
+	wants := func(t telemetrytypes.FieldDataType) bool {
+		return selector.FieldDataType == telemetrytypes.FieldDataTypeUnspecified || selector.FieldDataType.TagDataType() == t.TagDataType()
+	}
+	like := sqlgen.Str("%" + sqlgen.LikeText(selector.Value) + "%")
+	var each, either []string
+	for _, name := range names {
+		places, yesOrNo := r.places(selector.FieldContext, name)
+		if yesOrNo != "" {
+			either = append(either, yesOrNo+" is not null")
+		}
+		for _, place := range places {
+			conds := append([]string{}, when...)
+			var texts, numbers string
+			if place.Kind == sqlgen.Text {
+				if !wants(telemetrytypes.FieldDataTypeString) {
+					continue
+				}
+				texts, numbers = place.SQL, "cast(null as double)"
+				conds = append(conds, place.SQL+" <> ''", fmt.Sprintf("octet_length(%s) <= %d", place.SQL, longest))
+				if selector.Value != "" {
+					conds = append(conds, place.SQL+" ilike "+like)
+				}
+			} else {
+				if !wants(telemetrytypes.FieldDataTypeFloat64) {
+					continue
+				}
+				texts, numbers = "cast(null as varchar)", place.Numbered()
+				conds = append(conds, place.SQL+" <> 0")
+				if selector.Value != "" {
+					conds = append(conds, place.Texted()+" ilike "+like)
+				}
+			}
+			each = append(each, fmt.Sprintf("select distinct %s as t, %s as n%s where %s", texts, numbers, from, strings.Join(conds, " and ")))
+		}
+	}
+	if !known && len(either) > 0 && selector.FieldDataType == telemetrytypes.FieldDataTypeUnspecified {
+		conds := append(when, "("+strings.Join(either, " or ")+")")
+		one, err := r.asks.Ask(ctx, fmt.Sprintf("select 1%s where %s limit 1", from, strings.Join(conds, " and ")))
+		if err != nil {
+			return nil, false, err
+		}
+		if one.Next() {
+			found.BoolValues = telemetrymetadata.BoolValues(selector.Value)
+		}
+		one.Close()
+		if err := one.Err(); err != nil {
+			return nil, false, err
+		}
+	}
+	if len(each) == 0 {
+		return found, true, nil
+	}
+	// One more than the limit says whether there are more.
+	sql := strings.Join(each, " union all ")
+	if len(each) > 1 {
+		sql = "select distinct t, n from (" + sql + ")"
+	}
+	asked, err := r.asks.Ask(ctx, fmt.Sprintf("%s limit %d", sql, limit+1))
+	if err != nil {
+		return nil, false, err
+	}
+	defer asked.Close()
+	rows := 0
+	for asked.Next() {
+		var text *string
+		var number *float64
+		if err := asked.Scan(&text, &number); err != nil {
+			return nil, false, err
+		}
+		if rows++; rows > limit {
+			break
+		}
+		if text != nil {
+			found.StringValues = append(found.StringValues, *text)
+		} else if number != nil {
+			found.NumberValues = append(found.NumberValues, *number)
+		}
+	}
+	return found, rows <= limit, asked.Err()
+}
+
+func (m *metadata) GetRelatedValues(ctx context.Context, orgID valuer.UUID, selector *telemetrytypes.FieldValueSelector) ([]string, bool, error) {
+	each := selector.NameMatchSelectors()
+	if len(each) == 1 {
+		return m.related(ctx, orgID, selector)
+	}
+	all, complete := make([]*telemetrytypes.TelemetryFieldValues, 0, len(each)), true
+	for _, one := range each {
+		values, whole, err := m.related(ctx, orgID, one)
+		if err != nil {
+			return nil, false, err
+		}
+		all = append(all, &telemetrytypes.TelemetryFieldValues{RelatedValues: values})
+		complete = complete && whole
+	}
+	merged, whole := telemetrymetadata.MergeValues(selector.Limit, all...)
+	return merged.RelatedValues, complete && whole, nil
+}
+
+// labels is a table to a filter over the attributes and the resources alone, all of them texts, which are what SigNoz
+// knows to go together: a term on anything else says nothing.
+type labels struct{ *records }
+
+var _ sqlgen.Source = labels{}
+
+func (l labels) Column(q qbtypes.QueryInfo, key *telemetrytypes.TelemetryFieldKey) (sqlgen.Column, error) {
+	switch key.FieldContext {
+	case telemetrytypes.FieldContextAttribute:
+		return l.own.Any(key.Name), nil
+	case telemetrytypes.FieldContextResource:
+		if l.source == nil {
+			return resource.Any(key.Name), nil
+		}
+		return l.source.Column(q, key)
+	}
+	return sqlgen.Column{}, qbtypes.ErrColumnNotFound
+}
+
+func (labels) Own(qbtypes.QueryInfo, *telemetrytypes.LogicalField, qbtypes.FilterOperator, any) (string, bool, error) {
+	return "", false, nil
+}
+
+func (labels) Fallback(context.Context, qbtypes.QueryInfo, *telemetrytypes.TelemetryFieldKey, qbtypes.FilterOperator, any) ([]*telemetrytypes.LogicalField, error) {
+	return nil, nil
+}
+
+func (labels) Traits() qbtypes.Traits { return qbtypes.Traits{UnknownKey: qbtypes.IgnoreUnknownKey} }
+
+// related are the values that a field has in the records that a filter leaves.
+func (m *metadata) related(ctx context.Context, orgID valuer.UUID, selector *telemetrytypes.FieldValueSelector) ([]string, bool, error) {
+	if selector.ExistingQuery == "" || selector.Source == telemetrytypes.SourceAudit {
+		return nil, true, nil
+	}
+	var from *records
+	switch selector.Signal {
+	case telemetrytypes.SignalLogs:
+		from = m.logs
+	case telemetrytypes.SignalTraces:
+		from = m.traces
+	case telemetrytypes.SignalMetrics:
+		from = m.metrics
+	default:
+		// Without a signal: those of each.
+		var all []*telemetrytypes.TelemetryFieldValues
+		complete := true
+		for _, signal := range []telemetrytypes.Signal{telemetrytypes.SignalTraces, telemetrytypes.SignalLogs, telemetrytypes.SignalMetrics} {
+			one := selector.Copy()
+			one.Signal = signal
+			values, whole, err := m.related(ctx, orgID, one)
+			if err != nil {
+				return nil, false, err
+			}
+			all, complete = append(all, &telemetrytypes.TelemetryFieldValues{RelatedValues: values}), complete && whole
+		}
+		merged, whole := telemetrymetadata.MergeValues(selector.Limit, all...)
+		return merged.RelatedValues, complete && whole, nil
+	}
+	source := labels{from}
+	info := querybuilder.NewQueryInfo(ctx, orgID, m.flagger, selector.Signal, nil, 0, 0)
+
+	// The first spelling that has a value, and of each the resource's before the record's own.
+	var reads []string
+	for _, name := range telemetrymetadata.Spellings(ctx, orgID, m.flagger, selector.Signal, selector) {
+		contexts := []telemetrytypes.FieldContext{selector.FieldContext}
+		if selector.FieldContext != telemetrytypes.FieldContextAttribute && selector.FieldContext != telemetrytypes.FieldContextResource {
+			contexts = []telemetrytypes.FieldContext{telemetrytypes.FieldContextResource, telemetrytypes.FieldContextAttribute}
+		}
+		for _, context := range contexts {
+			c, err := source.Column(info, &telemetrytypes.TelemetryFieldKey{Name: name, FieldContext: context})
+			if err != nil {
+				return nil, false, err
+			}
+			reads = append(reads, c.SQL)
+		}
+	}
+	value := reads[0]
+	if len(reads) > 1 {
+		for i := range reads {
+			reads[i] = "nullif(" + reads[i] + ", '')"
+		}
+		value = "coalesce(" + strings.Join(reads, ", ") + ")"
+	}
+
+	start := selector.StartUnixMilli
+	if start == 0 && from.Lookback > 0 {
+		start = time.Now().Add(-from.Lookback).UnixMilli()
+	}
+	conds := append(since(start, selector.EndUnixMilli), value+" <> ''", fmt.Sprintf("octet_length(%s) <= %d", value, longest))
+	if selector.Value != "" {
+		// A row counts where any of its spellings and places has the text, though the first is what is shown.
+		var ways []string
+		for _, read := range reads {
+			ways = append(ways, read+" ilike "+sqlgen.Str("%"+sqlgen.LikeText(selector.Value)+"%"))
+		}
+		conds = append(conds, "("+strings.Join(ways, " or ")+")")
+	}
+
+	wanted := querybuilder.QueryStringToKeysSelectors(selector.ExistingQuery)
+	for _, one := range wanted {
+		one.Signal = selector.Signal
+	}
+	keys, _, err := m.GetKeysMulti(ctx, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, m.flagger, wanted))
+	if err != nil {
+		return nil, false, err
+	}
+	filter, err := sqlgen.Where(ctx, source, selector.ExistingQuery, sqlgen.FilterOptions{Query: info, Keys: keys, Logger: m.logger})
+	if err != nil {
+		// Typed half way, a filter is often no filter yet. The values are then those of every record.
+		m.logger.WarnContext(ctx, "the filter that values are to go with cannot be read", errors.Attr(err))
+	} else if filter.SQL != "" {
+		conds = append(conds, filter.SQL)
+	}
+
+	limit := selector.Limit
+	if limit == 0 {
+		limit = defaultValues
+	}
+	asked, err := m.asks.Ask(ctx, fmt.Sprintf("select distinct %s as v from %s where %s limit %d", value, m.asks.Table(from.table), strings.Join(conds, " and "), limit+1))
+	if err != nil {
+		return nil, false, err
+	}
+	defer asked.Close()
+	var values []string
+	rows := 0
+	for asked.Next() {
+		if rows++; rows > limit {
+			break
+		}
+		var v string
+		if err := asked.Scan(&v); err != nil {
+			return nil, false, err
+		}
+		values = append(values, v)
+	}
+	return values, rows <= limit, asked.Err()
+}
