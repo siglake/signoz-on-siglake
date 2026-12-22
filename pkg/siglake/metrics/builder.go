@@ -258,7 +258,12 @@ func (q *question) rows(ctx context.Context, part Part, columns []string) (strin
 // points are the points of all the parts: ts, at, v, t, the columns of a series and the groups.
 func (q *question) points(ctx context.Context) (sql string, series []string, err error) {
 	var each []string
-	for i, part := range q.parts {
+	// A histogram whose buckets changed is a part for each set of them, and one metric all the same.
+	metric := map[string]int{}
+	for _, part := range q.parts {
+		if _, ok := metric[part.Name]; !ok {
+			metric[part.Name] = len(metric)
+		}
 		label := "''"
 		if part.label != "" {
 			label = "label"
@@ -269,7 +274,7 @@ func (q *question) points(ctx context.Context) (sql string, series []string, err
 			columns = append(columns, fmt.Sprintf("%s as s%d", column, j))
 			series = append(series, fmt.Sprintf("s%d", j))
 		}
-		columns = append(columns, label+" as label", fmt.Sprintf("%d as part", i))
+		columns = append(columns, label+" as label", fmt.Sprintf("%d as metric", metric[part.Name]))
 		one, err := q.rows(ctx, part, columns)
 		if err != nil {
 			return "", nil, err
@@ -277,8 +282,8 @@ func (q *question) points(ctx context.Context) (sql string, series []string, err
 		each = append(each, one)
 	}
 	series = append(series, "label", "t")
-	if len(each) > 1 {
-		series = append(series, "part")
+	if len(metric) > 1 {
+		series = append(series, "metric")
 	}
 	return strings.Join(each, " union all "), series, nil
 }

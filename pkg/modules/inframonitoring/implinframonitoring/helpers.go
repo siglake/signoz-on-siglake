@@ -497,6 +497,10 @@ func (m *module) getEarliestMetricTime(ctx context.Context, metricNames []string
 		return 0, nil
 	}
 
+	if m.asks != nil {
+		return m.earliestInSiglake(ctx, metricNames)
+	}
+
 	sb := sqlbuilder.NewSelectBuilder()
 	sb.Select("min(first_reported_unix_milli) AS min_first_reported")
 	sb.From(fmt.Sprintf("%s.%s", metricstelemetryschema.DBName, metricstelemetryschema.AttributesMetadataTableName))
@@ -521,6 +525,10 @@ func (m *module) getMetricsExistence(ctx context.Context, metricNames []string) 
 	}
 	if len(metricNames) == 0 {
 		return present, nil
+	}
+
+	if m.asks != nil {
+		return present, m.existenceInSiglake(ctx, present)
 	}
 
 	sb := sqlbuilder.NewSelectBuilder()
@@ -568,6 +576,10 @@ func (m *module) getAttributesExistence(ctx context.Context, metricNames, attrNa
 	if len(metricNames) == 0 {
 		return nil, errors.NewInternalf(errors.CodeInternal, "getAttributesExistence: metricNames must not be empty")
 	}
+	if m.asks != nil {
+		return present, m.attributesInSiglake(ctx, metricNames, present)
+	}
+
 	sb := sqlbuilder.NewSelectBuilder()
 	sb.Select("attr_name", "count(*) AS cnt")
 	sb.From(fmt.Sprintf("%s.%s", metricstelemetryschema.DBName, metricstelemetryschema.AttributesMetadataTableName))
@@ -621,6 +633,10 @@ func (m *module) getMetadata(
 	}
 	if len(groupBy) == 0 {
 		return nil, errors.NewInvalidInputf(errors.CodeInvalidInput, "groupBy must not be empty")
+	}
+
+	if m.asks != nil {
+		return m.metadataInSiglake(ctx, orgID, metricNames, groupBy, additionalCols, filter, startMs, endMs)
 	}
 
 	reductionEnabled := m.fl.BooleanOrEmpty(ctx, flagger.FeatureEnableMetricsReduction, featuretypes.NewFlaggerEvaluationContext(orgID))
@@ -823,6 +839,10 @@ func (m *module) getPerGroupDistinctCounts(
 	}
 	if len(metricNames) == 0 {
 		return nil, errors.NewInvalidInputf(errors.CodeInvalidInput, "metricNames must not be empty")
+	}
+
+	if m.asks != nil {
+		return m.distinctCountsInSiglake(ctx, orgID, start, end, filter, groupBy, pageGroups, attrNames, metricNames)
 	}
 
 	// Merge user filter with page-groups IN clauses.

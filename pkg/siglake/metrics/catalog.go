@@ -61,7 +61,9 @@ func (s Stored) Names(about About) []Named {
 		}
 	case histogram, exponential:
 		if s.Kind == exponential && s.Temporality != delta {
-			return nil
+			// SigNoz's collector writes none of it. It is named all the same, so that a question about it is told why there
+			// is no answer.
+			return []Named{named("", metrictypes.ExpHistogramType, s.Temporality, true, about.Unit)}
 		}
 		names := []Named{named(".count", metrictypes.SumType, s.Temporality, true, "1")}
 		if about.Sums {

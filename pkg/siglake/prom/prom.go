@@ -7,7 +7,6 @@ import (
 	"math"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -136,15 +135,17 @@ func (q *querier) Select(ctx context.Context, _ bool, hints *storage.SelectHints
 	}
 	var found []clickhouseprometheusv2.Points
 	for _, part := range parts {
-		sql, shape, err := points(q.asks, part, from, to, matchers, q.lastOfStep(ctx, hints))
+		conds, err := conditions(part, matchers)
 		if err != nil {
 			return storage.ErrSeriesSet(err)
 		}
+		asked := metrics.SeriesQuestion{Part: part, Start: uint64(from) * milli, End: uint64(to+1) * milli, Conds: conds, LastOf: q.lastOfStep(ctx, hints)}
 		if q.noted != nil {
+			sql, _ := asked.SQL(q.asks)
 			q.noted.add(sql)
 			continue
 		}
-		if found, err = q.read(ctx, part, sql, shape, found); err != nil {
+		if found, err = q.read(ctx, asked, found); err != nil {
 			return storage.ErrSeriesSet(err)
 		}
 	}
@@ -257,87 +258,26 @@ func conditions(part metrics.Part, matchers []*labels.Matcher) ([]string, error)
 	return conds, nil
 }
 
-// points is the question for a part's series: a row a series, with its labels and its points as lists.
-func points(asks store.Store, part metrics.Part, from, to int64, matchers []*labels.Matcher, last string) (string, []sqlgen.Out, error) {
-	conds, err := conditions(part, matchers)
-	if err != nil {
-		return "", nil, err
-	}
-	table, where := part.Rows(asks, sqlgen.Between(uint64(from)*milli, uint64(to+1)*milli)...)
-	where = append(where, conds...)
-	identity := metrics.Identity()
-	label := "''"
-	if part.LabelName() != "" {
-		label = "label"
-	}
-	columns, names := make([]string, 0, len(identity)+2), make([]string, 0, len(identity)+2)
-	for i, column := range append(append([]string{}, identity...), label, "cast("+part.Temporality()+" as int)") {
-		names = append(names, fmt.Sprintf("s%d", i))
-		columns = append(columns, fmt.Sprintf("%s as s%d", column, i))
-	}
-	sql := fmt.Sprintf("select %s, timestamp_ns as at, %s as v, flags as f from %s where %s", strings.Join(columns, ", "), part.Value(), table, strings.Join(where, " and "))
-	if last != "" {
-		sql = fmt.Sprintf("select %[1]s, max(at) as at, last_value(v order by at) as v, last_value(f order by at) as f from (%[2]s) group by %[1]s, b",
-			strings.Join(names, ", "), strings.Replace(sql, " as at, ", " as at, "+last+" as b, ", 1))
-	}
-	sql = fmt.Sprintf("select %[1]s, array_agg(at order by at) as at, array_agg(v order by at) as v, array_agg(cast(f as bigint) order by at) as f from (%[2]s) group by %[1]s", strings.Join(names, ", "), sql)
-	shape := []sqlgen.Out{
-		{Name: "resource", As: sqlgen.AsTexts, From: 4}, {Name: "scope", As: sqlgen.AsTexts, From: 4}, {Name: "own", As: sqlgen.AsTexts, From: 4},
-		{Name: "scope_name"}, {Name: "scope_version"}, {Name: "scope_schema_url"}, {Name: "label"}, {Name: "temporality"},
-		{Name: "at"}, {Name: "v"}, {Name: "f"},
-	}
-	return sql, shape, nil
-}
-
-var temporalities = map[int64]string{0: "Unspecified", 1: "Delta", 2: "Cumulative"}
-
-func (q *querier) read(ctx context.Context, part metrics.Part, sql string, shape []sqlgen.Out, found []clickhouseprometheusv2.Points) ([]clickhouseprometheusv2.Points, error) {
-	asked, err := q.asks.ClickhouseDB().Query(ctx, sqlgen.Seal(sql, shape))
-	if err != nil {
-		return nil, err
-	}
-	defer asked.Close()
+// read asks for a part's series.
+func (q *querier) read(ctx context.Context, asked metrics.SeriesQuestion, found []clickhouseprometheusv2.Points) ([]clickhouseprometheusv2.Points, error) {
 	stale := math.Float64frombits(promvalue.StaleNaN)
-	for asked.Next() {
-		var ofResource, ofScope, ofPoint map[string]string
-		var scopeName, scopeVersion, scopeURL, label string
-		var temporality int64
-		var at, flags []int64
-		var values []float64
-		if err := asked.Scan(&ofResource, &ofScope, &ofPoint, &scopeName, &scopeVersion, &scopeURL, &label, &temporality, &at, &values, &flags); err != nil {
-			return nil, err
-		}
-		bag := map[string]string{}
-		add := func(each map[string]string) {
-			for name, value := range each {
-				bag[name] = value
-			}
-		}
-		add(ofPoint)
-		if name := part.LabelName(); name != "" {
-			bag[name] = label
-		}
-		bag["__temporality__"] = temporalities[temporality]
-		add(ofScope)
-		bag["__scope.name__"], bag["__scope.version__"], bag["__scope.schema_url__"] = scopeName, scopeVersion, scopeURL
-		add(ofResource)
-		bag[labels.MetricName] = part.Name
-		builder := labels.NewScratchBuilder(len(bag))
-		for name, value := range bag {
+	err := asked.Read(ctx, q.asks, func(one metrics.Series) {
+		builder := labels.NewScratchBuilder(len(one.Labels))
+		for name, value := range one.Labels {
 			if value != "" { // to Prometheus the label is not there
 				builder.Add(name, value)
 			}
 		}
 		builder.Sort()
-		for i := range at {
-			at[i] /= milli
-			if flags[i]&1 == 1 {
-				values[i] = stale
+		for i := range one.At {
+			one.At[i] /= milli
+			if one.Flags[i]&1 == 1 {
+				one.Values[i] = stale
 			}
 		}
-		found = append(found, clickhouseprometheusv2.Points{Labels: builder.Labels(), Times: at, Values: values})
-	}
-	return found, asked.Err()
+		found = append(found, clickhouseprometheusv2.Points{Labels: builder.Labels(), Times: one.At, Values: one.Values})
+	})
+	return found, err
 }
 
 // LabelNames and LabelValues read the series that the matchers meet, as Select does.

@@ -56,6 +56,13 @@ func constant(value string) sqlgen.Column {
 	return sqlgen.Column{Kind: sqlgen.Text, SQL: sqlgen.Str(value), Always: true, Held: "true"}
 }
 
+func (p Part) named() sqlgen.Column {
+	if p.name == "" {
+		return constant(p.Name)
+	}
+	return sqlgen.Column{Kind: sqlgen.Text, SQL: p.name, Always: true, Held: "true"}
+}
+
 // typeNames and temporality are as the collector writes them.
 var typeNames = map[metrictypes.Type]string{
 	metrictypes.GaugeType:        "Gauge",
@@ -70,6 +77,9 @@ func temporalityName(sql string) string {
 }
 
 func (p Part) typeName() string {
+	if p.kind != "" {
+		return p.kind
+	}
 	if p.Type == metrictypes.SumType && strings.HasPrefix(p.monotonic, "metric_type") {
 		return "case metric_type when 'gauge' then 'Gauge' else 'Sum' end"
 	}
@@ -80,7 +90,7 @@ func (p Part) typeName() string {
 func (s Source) intrinsic(name string) (sqlgen.Column, bool) {
 	switch name {
 	case "metric_name":
-		return constant(s.Part.Name), true
+		return s.Part.named(), true
 	case "temporality":
 		return sqlgen.Column{Kind: sqlgen.Text, SQL: temporalityName(s.Part.temporality), Always: true, Held: "true"}, true
 	case "type":
@@ -97,7 +107,7 @@ func (s Source) Label(name string) sqlgen.Column {
 	case s.Part.label:
 		return sqlgen.Column{Kind: sqlgen.Text, SQL: "label", Always: true, Held: "true"}
 	case "__name__":
-		return constant(s.Part.Name)
+		return s.Part.named()
 	case "__temporality__":
 		return sqlgen.Column{Kind: sqlgen.Text, SQL: temporalityName(s.Part.temporality), Always: true, Held: "true"}
 	case "__scope.name__":
@@ -116,9 +126,11 @@ func (s Source) Label(name string) sqlgen.Column {
 		reads[i] = set.Any(name).SQL
 		held[i] = reads[i] + " is not null"
 	}
+	value := fmt.Sprintf("coalesce(%s, '')", strings.Join(reads, ", "))
 	return sqlgen.Column{
 		Kind:   sqlgen.Text,
-		SQL:    fmt.Sprintf("coalesce(%s, '')", strings.Join(reads, ", ")),
+		SQL:    value,
+		Truth:  sqlgen.Truth(value),
 		Always: true,
 		Held:   "(" + strings.Join(held, " or ") + ")",
 		// The value in the first of the sets that has the label, each asked in the form that the table's index answers.
@@ -207,7 +219,7 @@ func (s Source) searched(expression string) (string, error) {
 			return fmt.Sprintf("%s like %s", sql, sqlgen.Str("%"+sqlgen.LikeText(string(parsed.Rune))+"%"))
 		}
 	}
-	conds := []string{in("scope_name"), in("scope_version"), in("scope_schema_url"), in(temporalityName(s.Part.temporality))}
+	conds := []string{in(s.Part.named().SQL), in("scope_name"), in("scope_version"), in("scope_schema_url"), in(temporalityName(s.Part.temporality))}
 	if s.Part.label != "" {
 		conds = append(conds, in("label"))
 	}

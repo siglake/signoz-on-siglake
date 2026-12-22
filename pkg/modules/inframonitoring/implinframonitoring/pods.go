@@ -364,6 +364,10 @@ func (m *module) getPerGroupPodStatusCounts(
 		return map[string]podStatusCounts{}, nil
 	}
 
+	if m.asks != nil {
+		return m.podStatusesInSiglake(ctx, orgID, start, end, filter, groupBy, pageGroups, filterByPodStatus)
+	}
+
 	var (
 		filterClause   *sqlbuilder.WhereClause
 		err            error
@@ -695,6 +699,10 @@ func (m *module) getPerGroupPodRestartCounts(
 ) (map[string]int64, error) {
 	if len(pageGroups) == 0 || len(groupBy) == 0 {
 		return map[string]int64{}, nil
+	}
+
+	if m.asks != nil {
+		return m.restartsInSiglake(ctx, orgID, start, end, filter, groupBy, pageGroups)
 	}
 
 	// Merge user filter with page-groups IN clauses.

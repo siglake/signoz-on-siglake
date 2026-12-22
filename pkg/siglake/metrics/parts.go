@@ -50,6 +50,8 @@ const (
 type Part struct {
 	// Name is what SigNoz calls the metric.
 	Name string
+	// name and kind are SQL for it and for its type where the rows are of many metrics.
+	name, kind string
 	// where are the conditions that a row has such a point.
 	where []string
 	// value is the point's value, a decimal.
@@ -358,10 +360,3 @@ func FirstSeen(ctx context.Context, asks store.Store, part Part, label string, v
 
 // Temporality is SQL for the temporality of the part's points.
 func (p Part) Temporality() string { return p.temporality }
-
-// LabelName is the label that the part's points have by their place in what they were taken from, empty for none.
-func (p Part) LabelName() string { return p.label }
-
-// Identity are the columns that make a series of a point: the attributes of its resource, of its scope and its own, in
-// the four maps that each set has, and the scope's name, version and address.
-func Identity() []string { return identity }

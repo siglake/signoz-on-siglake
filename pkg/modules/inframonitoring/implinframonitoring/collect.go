@@ -12,6 +12,13 @@ import (
 func (m *module) Collect(ctx context.Context, _ valuer.UUID) (map[string]any, error) {
 	stats := make(map[string]any)
 
+	if m.asks != nil {
+		if system, k8s, err := m.statsInSiglake(ctx); err == nil {
+			stats["telemetry.metrics.system.exists"], stats["telemetry.metrics.k8s.exists"] = system, k8s
+		}
+		return stats, nil
+	}
+
 	metadataTable := fmt.Sprintf("%s.%s", metricstelemetryschema.DBName, metricstelemetryschema.AttributesMetadataTableName)
 	var (
 		systemMetricCount uint64

@@ -363,6 +363,10 @@ func (m *module) getPerGroupContainerStatusCounts(
 		return map[string]containerStatusCounts{}, nil
 	}
 
+	if m.asks != nil {
+		return m.containerStatusesInSiglake(ctx, orgID, start, end, filter, groupBy, pageGroups, filterByContainerStatus)
+	}
+
 	userFilterExpr := ""
 	if filter != nil {
 		userFilterExpr = filter.Expression
@@ -632,6 +636,10 @@ func (m *module) getPerGroupContainerRestartCounts(
 		return map[string]int64{}, nil
 	}
 
+	if m.asks != nil {
+		return m.restartsInSiglake(ctx, orgID, start, end, filter, groupBy, pageGroups)
+	}
+
 	userFilterExpr := ""
 	if filter != nil {
 		userFilterExpr = filter.Expression
@@ -774,6 +782,10 @@ func (m *module) getPerGroupContainerReadyCounts(
 ) (map[string]containerReadyCounts, error) {
 	if len(pageGroups) == 0 || len(groupBy) == 0 {
 		return map[string]containerReadyCounts{}, nil
+	}
+
+	if m.asks != nil {
+		return m.readyInSiglake(ctx, orgID, start, end, filter, groupBy, pageGroups)
 	}
 
 	userFilterExpr := ""

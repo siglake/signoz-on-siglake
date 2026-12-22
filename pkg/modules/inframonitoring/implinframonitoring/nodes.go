@@ -285,6 +285,10 @@ func (m *module) getPerGroupNodeConditionCounts(
 		return map[string]nodeConditionCounts{}, nil
 	}
 
+	if m.asks != nil {
+		return m.nodeConditionsInSiglake(ctx, orgID, start, end, filter, groupBy, pageGroups, filterByNodeReadiness)
+	}
+
 	// Merge user filter with page-groups IN clauses.
 	userFilterExpr := ""
 	if filter != nil {

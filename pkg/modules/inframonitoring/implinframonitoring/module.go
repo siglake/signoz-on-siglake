@@ -9,6 +9,7 @@ import (
 	"github.com/SigNoz/signoz/pkg/flagger"
 	"github.com/SigNoz/signoz/pkg/modules/inframonitoring"
 	"github.com/SigNoz/signoz/pkg/querier"
+	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/telemetryschema/metricstelemetryschema"
 	"github.com/SigNoz/signoz/pkg/telemetrystore"
 	"github.com/SigNoz/signoz/pkg/types/ctxtypes"
@@ -22,6 +23,7 @@ import (
 
 type module struct {
 	telemetryStore         telemetrystore.TelemetryStore
+	asks                   siglakestore.Store // Siglake, where the telemetry is there
 	telemetryMetadataStore telemetrytypes.MetadataStore
 	querier                querier.Querier
 	storage                qbtypes.Storage
@@ -39,8 +41,10 @@ func NewModule(
 	providerSettings factory.ProviderSettings,
 	cfg inframonitoring.Config,
 ) inframonitoring.Module {
+	asks, _ := siglakestore.Of(telemetryStore)
 	return &module{
 		telemetryStore:         telemetryStore,
+		asks:                   asks,
 		telemetryMetadataStore: telemetryMetadataStore,
 		querier:                querier,
 		storage:                metricstelemetryschema.NewStorage(),
