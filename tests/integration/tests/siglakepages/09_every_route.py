@@ -21,14 +21,16 @@ def filled(template: str, shop) -> str:
 
 def test_every_route(ask, shop):
     window = {"start": int(shop.ns()["start"]) // 10**6, "end": int(shop.ns()["end"]) // 10**6}
-    broken = []
+    broken, count = [], 0
     for method, template in sorted(routes(), key=lambda r: (r[0] == "DELETE", r[1], r[0])):
         if (method, template) in APART:
             continue
         path = filled(template, shop)
+        count += 1
         asked = [{}, {"params": {**window, "signal": "traces", "limit": 10}}] if method in ("GET", "DELETE") else [{"json": {}}, {"json": {**window, "limit": 10}}]
         for more in asked:
             status = ask(method, path, **more).status_code
             if status == 401:
                 broken.append(f"{method} {template} let nobody in: what comes after it proves nothing")
     assert not broken, broken
+    print(f"{count} routes asked")

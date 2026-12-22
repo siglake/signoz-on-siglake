@@ -30,6 +30,8 @@ def routes() -> dict[tuple[str, str], str]:
             answers = re.compile(r"Handlers\.[\w.]+|aH\.(?!Signoz)\w+|provider\.\w+\.\w+").search(text, m.end())
             for method in re.findall(r"Method(\w+)|\"([A-Z]+)\"", called[1] if called else ""):
                 out[("".join(method).upper(), prefixes.get(m[4], "") + m[5])] = answers[0] if answers else path.name
+    if len(out) < 100:
+        raise RuntimeError(f"{len(out)} routes in the source under {PKG}: is it all there?")
     return out
 
 
