@@ -97,6 +97,7 @@ class Comparison:
         self.differences: list[str] = []
         self.allowed: Counter = Counter()
         self.ids: dict[str, str] = {}
+        self.apart = 0  # milliseconds between the two servers' looking at a rule, the most
         self.percentiles = _percentiles(request) or bool(PERCENTILES.match(path))
         self.sketches = "exp_hist" in json.dumps(request)  # the tests' exponential histograms, by their names
         self.path = path
@@ -130,6 +131,7 @@ class Comparison:
 
     def evaluated(self, key: str, a: Any, b: Any) -> bool:
         if (key == "unixMilli" or key in ("start", "end") and "/overall_status" in self.path) and is_number(a) and is_number(b):
+            self.apart = max(self.apart, abs(a - b)) if abs(a - b) <= EVALUATED else self.apart
             return a != b and abs(a - b) <= EVALUATED
         return key.startswith("related") and key.endswith("Link") and isinstance(a, str) and isinstance(b, str) and a != b and timeless(a) == timeless(b)
 

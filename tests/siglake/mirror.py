@@ -9,7 +9,7 @@ MIRROR_FEED     `fixtures` (the default): the first ClickHouse is filled by the 
 MIRROR_REPORT   where the comparisons are written, a JSON line each
 MIRROR_ANSWER   `other` gives the test the second SigNoz's answer, so that the test's own assertions judge it
 
-The first SigNoz is a released image, already here as `signoz:integration`: the fixture's building of one is passed
+The first SigNoz is a released image (`arms.STOCK_IMAGE`): the fixture's building of one is passed
 over. What the fixtures put into its ClickHouse goes to the second as OTLP (`otlp`), and is taken from both at once.
 """
 
@@ -297,6 +297,8 @@ class Mirror:
             "test": self.test, "asks": asks, "method": method, "path": path, "status": stock.status_code, "equal": not held.differences,
             "empty": asks and nothing(said) and nothing(other_said), "allowed": dict(held.allowed), "taint": self.taint + self.unsketched(said), "ms": round(took * 1000, 1), "other_ms": round(other_took * 1000, 1),
         }  # fmt: skip
+        if held.apart:
+            line["evaluated_apart_ms"] = held.apart
         if held.differences:
             line |= {"differences": held.differences[:20], "asked": asked, "stock": said, "other": other_said}
         self.report.write(json.dumps(line, default=str) + "\n")
@@ -357,6 +359,8 @@ def install() -> Mirror:
             return None
 
     fixtures.signoz.subprocess = NoBuild()
+    container = fixtures.signoz.DockerContainer
+    fixtures.signoz.DockerContainer = lambda image, *a, **k: container(arms.STOCK_IMAGE if image == "signoz:integration" else image, *a, **k)
     fixtures.signoz.create_signoz = mirror.create(fixtures.signoz.create_signoz)
     logs, traces, metrics = fixtures.logs, fixtures.traces, fixtures.metrics
     logs.insert_logs_to_clickhouse = mirror.sending("logs", logs.insert_logs_to_clickhouse, lambda r: (otlp.logs_request(r), len(r)))

@@ -377,6 +377,9 @@ func (m *Manager) EditRule(ctx context.Context, ruleStr string, id valuer.UUID) 
 	if err := parsedRule.Validate(); err != nil {
 		return err
 	}
+	if err := m.answerable(&parsedRule); err != nil {
+		return err
+	}
 	if err := m.validateChannels(ctx, claims.OrgID, &parsedRule); err != nil {
 		return err
 	}
@@ -585,6 +588,9 @@ func (m *Manager) createRule(ctx context.Context, parsedRule ruletypes.PostableR
 		return nil, err
 	}
 	if err := parsedRule.Validate(); err != nil {
+		return nil, err
+	}
+	if err := m.answerable(&parsedRule); err != nil {
 		return nil, err
 	}
 	if err := m.validateChannels(ctx, claims.OrgID, &parsedRule); err != nil {
@@ -1062,6 +1068,9 @@ func (m *Manager) PatchRule(ctx context.Context, ruleStr string, id valuer.UUID)
 	if err := storedRule.Validate(); err != nil {
 		return nil, err
 	}
+	if err := m.answerable(storedRule); err != nil {
+		return nil, err
+	}
 	if err := m.validateChannels(ctx, claims.OrgID, storedRule); err != nil {
 		return nil, err
 	}
@@ -1116,6 +1125,9 @@ func (m *Manager) TestNotification(ctx context.Context, orgID valuer.UUID, ruleS
 		return 0, err
 	}
 	if err := parsedRule.Validate(); err != nil {
+		return 0, err
+	}
+	if err := m.answerable(&parsedRule); err != nil {
 		return 0, err
 	}
 	if err := m.validateChannels(ctx, orgID.StringValue(), &parsedRule); err != nil {

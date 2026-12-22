@@ -130,12 +130,17 @@ func (s *store) Cluster() string { return "" }
 func opened(query string, args []any) (string, []sqlgen.Out, error) {
 	sql, shape, ok := sqlgen.Open(query)
 	if !ok {
-		return "", nil, sqlgen.Unsupportedf("this SQL is written for ClickHouse, and there is no ClickHouse here: %s", beginning(query))
+		return "", nil, Foreign(query)
 	}
 	if len(args) > 0 {
 		return "", nil, errors.NewInternalf(client.CodeFailed, "a question to Siglake came with %d arguments", len(args))
 	}
 	return sql, shape, nil
+}
+
+// Foreign refuses SQL that somebody wrote for SigNoz's own tables.
+func Foreign(query string) error {
+	return sqlgen.Unsupportedf("this SQL is written for ClickHouse, and there is no ClickHouse here: %s", beginning(query))
 }
 
 func beginning(query string) string {
