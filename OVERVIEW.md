@@ -300,9 +300,9 @@ licence.
 
 | | tests |
 |---|--:|
-| pass on both | 726 |
+| pass on both | 723 |
 | fail on both, and so say nothing about the fork | 47 |
-| skipped on both | 12 |
+| skipped on both | 15 |
 | **pass on stock, fail on the fork** | **4** |
 
 Three of the four ask for what is refused: two pages of the cost meter, and a dashboard variable written in ClickHouse's
