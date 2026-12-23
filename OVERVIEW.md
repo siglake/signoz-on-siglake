@@ -7,8 +7,8 @@ affiliated with SigNoz or endorsed by it.
 
 In short, from the runs told below:
 
-- SigNoz's own integration tests ask for telemetry 4,685 times. The fork gives stock SigNoz's answer to 4,372 of
-  these calls, refuses 268 with an error that says why, and answers 45 differently.
+- SigNoz's own integration tests ask for telemetry 4,703 times. The fork gives stock SigNoz's answer to 4,389 of
+  these calls, refuses 268 with an error that says why, and answers 46 differently.
 - On one machine, with one collector for each, it took made telemetry in 7 to 16 times as fast as stock SigNoz and stored
   it in 61% of the bytes.
 - Asked one question at a time it was the faster one in 21 of 33 questions, and at the median took 0.81 of stock's time.
@@ -16,7 +16,8 @@ In short, from the runs told below:
 - It is slower on metrics (up to 3.1 times stock's time), on the service map (3.0 times) and on the list of exceptions
   (4.8 times). With eight questions at a time the service map takes 14 times stock's time and the exceptions 17 times.
 - A new record shows after about 3 seconds, on stock after 1.
-- It has run on single machines, in tests. Nobody has run it in production.
+- Every figure on this page is of one machine and of made telemetry. The fork has not been run on several machines, and
+  nobody has run it in production.
 
 ## How it is built
 
@@ -53,6 +54,8 @@ in SigNoz.
 ## What it gains and what it costs
 
 ### How it was measured
+
+These are the measurements of this fork's own authors. Nobody of SigNoz or ClickHouse has reviewed them.
 
 - **The two:** SigNoz v0.157.0, its released community image, on ClickHouse 25.12.5; and this fork on a pre-release build
   of Siglake 1.0.2 (its `main` at commit `d6cdb029`). Both were fed by SigNoz's collector v0.144.17, one collector each.
@@ -217,14 +220,16 @@ SigNoz's integration tests are run against stock SigNoz. Each call that a test m
 sent the same records as OTLP, and the two answers are held together field by field. What may differ without counting as a
 difference has a name and is counted: times taken, random ids, the order of rows that tie, the last bits of a sum, a
 percentile within 1.1% where ClickHouse's own is of a sample. `tests/siglake/README.md` says how to run it.
-Every suite was run once, and those that later changes touched were run again after them.
+Every suite was run on the last code that this page describes, against the pre-release build of Siglake 1.0.2. Three
+suites were run a second time, and it is the second run that counts: in the first, four of their tests did not start, as
+a port was taken.
 
 | | calls |
 |---|--:|
-| that ask for telemetry, compared | 4,685 |
-| equal | 4,372, of them 325 empty on both |
+| that ask for telemetry, compared | 4,703 |
+| equal | 4,389, of them 333 empty on both |
 | refused by the fork, with the typed error | 268 |
-| different | 45 |
+| different | 46 |
 
 59 more calls are of tests that write rows which no OTLP sender could have caused, and are left out. To see what the
 comparison itself gets wrong, stock was compared with a second stock in the same way, on v0.156.0: 3,747 of 3,748 answers
@@ -253,11 +258,28 @@ were equal.
 | 4 | funnels without steps: 500 on both, in other words |
 | 3 | an experimental switch that keeps span attributes as JSON, which the fork does not follow |
 | 3 | one metric stored under two names, behind an experimental switch: a fault in Siglake's reader, 500 |
-| 2 | usage: stock's table was empty, the fork counts spans by whole hours |
-| 2 | whether a counter only rises, where its records disagree: the fork says what the newest does, as SigNoz's own test asks |
+| 3 | how long an alert stayed on average, by 15 seconds: in these tests a rule is looked at every 15 seconds, by each server at moments of its own |
+| 2 | whether a counter only rises, where its records disagree: the fork says what the newest does, as SigNoz's own test asks. Stock does so in some runs |
 | 1 | a label with a backslash in it: the fork gives what SigNoz's own test asks for |
-| 1 | the value in one alert on AI traces, 510 on stock and 420 here. Stock's statement does not order its points, and in repeated runs its value changed |
+| 1 | the value in one alert on AI traces, 465 on stock and 420 here. Stock's statement does not order its points, and in repeated runs its value changed |
 | 1 | a message that names the user it refuses by the server's own id |
+
+One more difference is known, which an earlier run showed and this one did not. Stock's page of usage is empty, since the
+table that it reads is not filled, where the fork counts spans by whole hours. The tests ask about 45 minutes, and in this
+run no hour began within them.
+
+**On the released Siglake 1.0.1**, which can be had today, every suite was run once with the same code of the fork:
+
+| | pre-release build | Siglake 1.0.1 |
+|---|--:|--:|
+| compared | 4,703 | 4,703 |
+| equal | 4,389 | 4,393 |
+| refused | 268 | 268 |
+| different | 46 | 42 |
+
+The same 268 calls are refused. 41 of the different ones are the same in both, the fault with one metric under two names
+among them. The other five and one depend on the run and not on the release: how long alerts stayed, when one began, the
+value in another, and what stock says of a counter whose records disagree. No speed on this page is of 1.0.1.
 
 The suite of one experimental switch of SigNoz's (`use_json_body`, off by default) is not in these figures. The fork does
 not follow the switch, and 25 of that suite's calls differ.
@@ -296,22 +318,23 @@ none.
 | Columns and indexes for single attributes | refused; the list of them is empty | Siglake indexes all attributes, when the table is made that way | not planned: there is nothing to choose |
 | The cost meter and audit logs | refused | they read ClickHouse tables of their own, which the fork has no counterpart for | not planned |
 | A service's operations follow the spans' own time | operations of spans sent late are listed under when they began | Siglake has no time of arrival | not on its list |
-| One metric stored under two names | 500, behind an experimental switch that is off by default | a fault in Siglake's reader, in its release 1.0.1 too | Siglake, on its list |
+| One metric stored under two names | 500, behind an experimental switch that is off by default | a fault in Siglake's reader, in its released version too | Siglake, on its list |
 | SigNoz's experimental JSON columns (`use_json_body`, span attributes as JSON) | answers as if they were off | not built | the fork, if SigNoz turns them on by default |
 | The values of every field at once (`/api/v1/fields/values` without a name) | refused | not built | the fork, small |
 | A name that no record has is not looked for inside JSON bodies | the answer carries a warning | as for conditions on a JSON body | with it |
 | Telemetry that is in ClickHouse already | stays there | there is no tool that moves it | not planned |
 | More than one machine | not tried | | the plan below |
 
-**ClickHouse SQL.** Refused today. What a translator into Siglake's SQL would take was looked at, and nothing of it is built. Of 169
-queries from SigNoz's dashboards repository, its built-in dashboards, its docs and its guides, 82 list the values of a
-metric's labels, most of them for dashboard variables; 25 read one table of logs, spans, exceptions or samples; 25 join
-samples with their series; and 37 use what has no faithful counterpart here, such as tables that SigNoz has replaced,
-columns of a JSON body, or functions over arrays. The parser that SigNoz checks such SQL with read all 169. A translator
-would take the parsed query, know every table, column and function by a list, refuse the rest by name, and write new SQL.
-The work is in what would differ without an error: `5/2` is 2.5 in ClickHouse and 2 in Siglake, the sum of no rows is 0 and
-null, a key that a row lacks is an empty text and null. The first group would take one engineer about two weeks and is all
-that 47 of the 58 public dashboards with such SQL need. The first three groups would take seven to nine weeks.
+**ClickHouse SQL.** Refused today. What a translator into Siglake's SQL would take was looked at, and nothing of it is
+built. Of 169 queries from SigNoz's dashboards repository, its built-in dashboards, its docs and its guides, 82 list the
+values of a metric's labels, most of them for dashboard variables; 25 read one table of logs, spans, exceptions or
+samples; 25 join samples with their series; and 37 use what has no faithful counterpart here, such as tables that SigNoz
+has replaced, columns of a JSON body, or functions over arrays. The parser that SigNoz checks such SQL with read all
+169. A translator would take the parsed query, know every table, column and function by a list, refuse the rest by name,
+and write new SQL. The work is in what would differ without an error: `5/2` is 2.5 in ClickHouse and 2 in Siglake, the
+sum of no rows is 0 and null, a key that a row lacks is an empty text and null. The first group would take one engineer
+about two weeks and is all that 47 of the 58 public dashboards with such SQL need. The first three groups would take
+seven to nine weeks.
 
 ## The plan
 
