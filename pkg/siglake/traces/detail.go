@@ -200,12 +200,12 @@ func attribute(name string, dataType telemetrytypes.FieldDataType) *telemetrytyp
 }
 
 // attributes reads what the attributes of these names are known as.
-func (b *Builder) attributes(ctx context.Context, orgID valuer.UUID, names []string) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
+func (b *Builder) attributes(ctx context.Context, orgID valuer.UUID, bounds *spantypes.TraceBounds, names []string) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
 	selectors := make([]*telemetrytypes.FieldKeySelector, len(names))
 	for i, name := range names {
 		selectors[i] = &telemetrytypes.FieldKeySelector{Name: name, Signal: telemetrytypes.SignalTraces, FieldContext: telemetrytypes.FieldContextAttribute, SelectorMatchType: telemetrytypes.FieldSelectorMatchTypeExact}
 	}
-	return b.keys(ctx, orgID, selectors)
+	return b.keys(ctx, orgID, uint64(bounds.Start.UnixNano()), uint64(bounds.End.UnixNano())+1, selectors)
 }
 
 // used are the columns of usage.
@@ -239,7 +239,7 @@ func (d detail) over(ctx context.Context, orgID valuer.UUID, bounds *spantypes.T
 }
 
 func (d detail) GetTraceStats(ctx context.Context, orgID valuer.UUID, traceID string, bounds *spantypes.TraceBounds) (*spantypes.TraceStats, error) {
-	keys, err := d.attributes(ctx, orgID, append(slices.Clone(aiobservabilitytypes.GenAISpanGateKeys), usage...))
+	keys, err := d.attributes(ctx, orgID, bounds, append(slices.Clone(aiobservabilitytypes.GenAISpanGateKeys), usage...))
 	if err != nil {
 		return nil, failed(err, "trace stats")
 	}
@@ -370,7 +370,7 @@ func counted(asked driver.Rows) (*spantypes.TraceStats, error) {
 }
 
 func (d detail) GetThreadSpans(ctx context.Context, orgID valuer.UUID, traceID string, bounds *spantypes.TraceBounds, page spantypes.ThreadPage) ([]spantypes.StorableSpan, error) {
-	keys, err := d.attributes(ctx, orgID, aiobservabilitytypes.GenAISpanGateKeys)
+	keys, err := d.attributes(ctx, orgID, bounds, aiobservabilitytypes.GenAISpanGateKeys)
 	if err != nil {
 		return nil, failed(err, "thread spans")
 	}
@@ -416,7 +416,7 @@ func (d detail) GetThreadCursor(ctx context.Context, traceID string, bounds *spa
 }
 
 func (d detail) GetTraceSkeleton(ctx context.Context, orgID valuer.UUID, traceID string, bounds *spantypes.TraceBounds) (*spantypes.TraceSkeleton, error) {
-	keys, err := d.attributes(ctx, orgID, usage)
+	keys, err := d.attributes(ctx, orgID, bounds, usage)
 	if err != nil {
 		return nil, failed(err, "trace skeleton")
 	}
@@ -478,7 +478,7 @@ func (d detail) SearchTraceSpans(ctx context.Context, orgID valuer.UUID, traceID
 		selector.Signal = telemetrytypes.SignalTraces
 		selector.SelectorMatchType = telemetrytypes.FieldSelectorMatchTypeExact
 	}
-	keys, err := d.keys(ctx, orgID, selectors)
+	keys, err := d.keys(ctx, orgID, uint64(bounds.Start.UnixNano()), uint64(bounds.End.UnixNano())+1, selectors)
 	if err != nil {
 		return nil, failed(err, "field keys")
 	}

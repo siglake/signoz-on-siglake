@@ -37,9 +37,23 @@ func (noRows) Next() bool   { return false }
 func (noRows) Close() error { return nil }
 func (noRows) Err() error   { return nil }
 
+// timed sees to it that whoever asks for names says for which time.
+type timed struct {
+	telemetrytypes.MetadataStore
+	t *testing.T
+}
+
+func (m timed) GetKeysMulti(ctx context.Context, orgID valuer.UUID, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, bool, error) {
+	for _, selector := range selectors {
+		assert.EqualValues(m.t, testStartMs, selector.StartUnixMilli, selector.Name)
+	}
+	return m.MetadataStore.GetKeysMulti(ctx, orgID, selectors)
+}
+
 func TestInSiglake(t *testing.T) {
-	metadata := telemetrytypestest.NewMockMetadataStore()
-	metadata.KeysMap = otelKeysMap()
+	known := telemetrytypestest.NewMockMetadataStore()
+	known.KeysMap = otelKeysMap()
+	metadata := timed{known, t}
 	settings, fl, asks := instrumentationtest.New().ToProviderSettings(), flaggertest.New(t), &nothing{}
 	b := scopedtraces.InSiglake(settings, asks, metadata, Scope(), traces.NewStatementBuilder(settings, asks, metadata, fl, 0), fl)
 	build := func(kind qbtypes.RequestType, filter string, aggregations ...string) (string, error) {

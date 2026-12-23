@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -144,11 +145,34 @@ func CatalogOf(asks store.Store) *Catalog {
 	return asks.Shared("metrics", func() any {
 		c := &Catalog{}
 		c.Keeping = asks.Keeping()
-		c.Read = func(ctx context.Context, from time.Time, into map[Stored]About) error {
-			return Known(ctx, asks, From(from), into)
+		c.Read = func(ctx context.Context, from, until time.Time, into map[Stored]About) error {
+			return Known(ctx, asks, during(from, until), into)
 		}
 		return c
 	}).(*Catalog)
+}
+
+// Ever is what the table has ever had of the metrics of these names, for what SigNoz asks of its list of metrics without a
+// time: whether there is such a metric, since when, and what it is. It is kept for each such list of names, and read whole
+// once: a metric's points lie together.
+func Ever(ctx context.Context, asks store.Store, names []string) (map[Stored]About, error) {
+	stored := StoredNames(names...)
+	slices.Sort(stored)
+	return asks.Shared("metrics "+strings.Join(stored, "\x00"), func() any {
+		return &store.Kept[Stored, About]{Keeping: store.Keeping{TTL: asks.Keeping().TTL}, Read: func(ctx context.Context, from, until time.Time, into map[Stored]About) error {
+			return Known(ctx, asks, append(during(from, until), NamedIn(stored)), into)
+		}}
+	}).(*store.Kept[Stored, About]).All(ctx, store.Lately)
+}
+
+// Some reports whether the table has ever had a metric whose stored name meets a condition.
+func Some(ctx context.Context, asks store.Store, meets string) (bool, error) {
+	asked, err := asks.Ask(ctx, fmt.Sprintf("select 1 from %s where %s limit 1", asks.Table("metrics"), meets))
+	if err != nil {
+		return false, err
+	}
+	defer asked.Close()
+	return asked.Next(), asked.Err()
 }
 
 // From is the condition that a point is not before a time, none for the zero time.
@@ -157,6 +181,15 @@ func From(from time.Time) []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("timestamp_ns >= %d", from.UnixNano())}
+}
+
+// during is From, and that a point is before another time, which may be none as well.
+func during(from, until time.Time) []string {
+	conds := From(from)
+	if !until.IsZero() {
+		conds = append(conds, fmt.Sprintf("timestamp_ns < %d", until.UnixNano()))
+	}
+	return conds
 }
 
 // Labelled is a label of a stored metric's points: the set it is in and the type it was sent as.
@@ -212,15 +245,16 @@ func readLabels(ctx context.Context, asks store.Store, conds []string, into map[
 	return asked.Err()
 }
 
-// Labels are the labels of the metrics that the table has under the stored names, of all when there are none. They
-// are kept for each such list of names.
-func Labels(ctx context.Context, asks store.Store, stored []string) (map[Labelled]bool, error) {
-	return LabelsWith(ctx, asks, stored, nil)
-}
-
-// LabelsWith looks once more for the labels that are asked for and are not among those kept.
-func LabelsWith(ctx context.Context, asks store.Store, stored, asked []string) (map[Labelled]bool, error) {
-	return labelsOf(asks, stored).Having(ctx, func(known map[Labelled]bool) bool {
+// Labels are the labels that the metrics have which the table has under the stored names, all metrics when there are none.
+// They are kept for each such list of names, among them all that the records since a time have. The labels asked for that
+// are not among those kept are looked for once more.
+func Labels(ctx context.Context, asks store.Store, stored, asked []string, from time.Time) (map[Labelled]bool, error) {
+	kept := labelsOf(asks, stored)
+	// A label that is known may have been the resource's before.
+	if _, err := kept.All(ctx, from); err != nil {
+		return nil, err
+	}
+	return kept.Having(ctx, from, func(known map[Labelled]bool) bool {
 		names := map[string]bool{}
 		for l := range known {
 			names[l.Label] = true
@@ -240,8 +274,8 @@ func LabelsSoon(asks store.Store, stored []string) { labelsOf(asks, stored).Begi
 func labelsOf(asks store.Store, stored []string) *store.Kept[Labelled, bool] {
 	return asks.Shared("labels of "+strings.Join(stored, "\x00"), func() any {
 		k := &store.Kept[Labelled, bool]{Keeping: asks.Keeping()}
-		k.Read = func(ctx context.Context, from time.Time, into map[Labelled]bool) error {
-			conds := From(from)
+		k.Read = func(ctx context.Context, from, until time.Time, into map[Labelled]bool) error {
+			conds := during(from, until)
 			if len(stored) > 0 {
 				conds = append(conds, NamedIn(stored))
 			}

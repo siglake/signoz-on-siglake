@@ -2,6 +2,8 @@ package implmetricsexplorer
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -85,14 +87,14 @@ func (m *inSiglake) ListMetrics(ctx context.Context, orgID valuer.UUID, params *
 	if params.Source == "meter" {
 		return nil, sqlgen.Unsupportedf("the metrics of the cost meter")
 	}
-	known, err := metrics.CatalogOf(m.asks).All(ctx)
-	if err != nil {
-		return nil, err
-	}
 	hasRange := params.Start != nil && params.End != nil
 	var from, to uint64
 	if hasRange {
 		from, to = window(*params.Start, *params.End)
+	}
+	known, err := metrics.CatalogOf(m.asks).All(ctx, siglakestore.Since(from))
+	if err != nil {
+		return nil, err
 	}
 	seen := map[string]bool{}
 	for stored, about := range known {
@@ -135,13 +137,27 @@ func (m *inSiglake) GetMetricMetadataMulti(ctx context.Context, _ valuer.UUID, m
 	if err := m.table(ctx); err != nil {
 		return nil, err
 	}
-	known, err := metrics.CatalogOf(m.asks).All(ctx)
+	known, err := metrics.CatalogOf(m.asks).All(ctx, siglakestore.Lately)
 	if err != nil {
 		return nil, err
 	}
 	wanted := map[string]bool{}
 	for _, name := range metricNames {
 		wanted[name] = true
+	}
+	lately := map[string]bool{}
+	for stored, about := range known {
+		for _, named := range stored.Names(about) {
+			lately[named.Name] = true
+		}
+	}
+	if older := slices.DeleteFunc(slices.Clone(metricNames), func(name string) bool { return lately[name] }); len(older) > 0 {
+		ever, err := metrics.Ever(ctx, m.asks, older)
+		if err != nil {
+			return nil, err
+		}
+		known = maps.Clone(known)
+		maps.Copy(known, ever)
 	}
 	last := map[string]int64{}
 	for stored, about := range known {
@@ -391,26 +407,32 @@ func (m *inSiglake) GetMetricAttributes(ctx context.Context, _ valuer.UUID, req 
 }
 
 func (m *inSiglake) CheckMetricExists(ctx context.Context, _ valuer.UUID, metricName string) (bool, error) {
-	return m.any(ctx, func(name string) bool { return name == metricName })
+	is := func(name string) bool { return name == metricName }
+	known, err := metrics.CatalogOf(m.asks).All(ctx, siglakestore.Lately)
+	if err != nil || anyOf(known, is) {
+		return err == nil, err
+	}
+	known, err = metrics.Ever(ctx, m.asks, []string{metricName})
+	return anyOf(known, is), err
 }
 
 func (m *inSiglake) HasNonSigNozMetrics(ctx context.Context) (bool, error) {
-	return m.any(ctx, func(name string) bool { return !strings.HasPrefix(name, "signoz") || len(name) == len("signoz") })
+	known, err := metrics.CatalogOf(m.asks).All(ctx, siglakestore.Lately)
+	if err != nil || anyOf(known, func(name string) bool { return !strings.HasPrefix(name, "signoz") || len(name) == len("signoz") }) {
+		return err == nil, err
+	}
+	return metrics.Some(ctx, m.asks, "metric_name not like 'signoz_%'")
 }
 
-func (m *inSiglake) any(ctx context.Context, is func(string) bool) (bool, error) {
-	known, err := metrics.CatalogOf(m.asks).All(ctx)
-	if err != nil {
-		return false, err
-	}
+func anyOf(known map[metrics.Stored]metrics.About, is func(string) bool) bool {
 	for stored, about := range known {
 		for _, named := range stored.Names(about) {
 			if is(named.Name) {
-				return true, nil
+				return true
 			}
 		}
 	}
-	return false, nil
+	return false
 }
 
 // mostInspected is how many series the page of a metric's points shows.

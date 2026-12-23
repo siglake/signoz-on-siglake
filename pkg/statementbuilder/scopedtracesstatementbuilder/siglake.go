@@ -76,13 +76,22 @@ type scoped struct {
 	url      string
 }
 
+// keysWithin is fetchKeys for a question about the spans from start to end, in nanoseconds.
+func (b *inSiglake) keysWithin(ctx context.Context, orgID valuer.UUID, start, end uint64, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
+	for _, key := range b.resolverFieldKeys() {
+		selectors = append(selectors, &telemetrytypes.FieldKeySelector{Name: key.Name, Signal: key.Signal, FieldContext: key.FieldContext, SelectorMatchType: telemetrytypes.FieldSelectorMatchTypeExact})
+	}
+	keys, _, err := b.metadataStore.GetKeysMulti(ctx, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.fl, sqlgen.Within(selectors, start, end)))
+	return keys, err
+}
+
 func (b *inSiglake) scoped(ctx context.Context, orgID valuer.UUID, start, end uint64, query traceQuery, variables map[string]qbtypes.VariableItem) (*scoped, error) {
 	start, end = querybuilder.ToNanoSecs(start), querybuilder.ToNanoSecs(end)
 	filter := ""
 	if query.Filter != nil {
 		filter = query.Filter.Expression
 	}
-	keys, err := b.fetchKeys(ctx, orgID, append(spanFilterSelectors(filter), groupBySelectors(query.GroupBy)...)...)
+	keys, err := b.keysWithin(ctx, orgID, start, end, append(spanFilterSelectors(filter), groupBySelectors(query.GroupBy)...))
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +306,7 @@ func (b *inSiglake) ofSpans(ctx context.Context, orgID valuer.UUID, start, end u
 		return nil, err
 	}
 	options := s.options
-	if options.Keys, err = b.fetchKeys(ctx, orgID, spanFilterSelectors(query.Filter.Expression)...); err != nil {
+	if options.Keys, err = b.keysWithin(ctx, orgID, options.Query.StartNs, options.Query.EndNs, spanFilterSelectors(query.Filter.Expression)); err != nil {
 		return nil, err
 	}
 	options.Terms = sqlgen.ResourceTerms

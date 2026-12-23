@@ -67,7 +67,7 @@ func (o operators) Build(ctx context.Context, orgID valuer.UUID, start, end uint
 	if whole {
 		query.SelectFields = tracesstatementbuilder.ExpandSelectFields(qbtypes.QueryBuilderQuery[qbtypes.TraceAggregation]{}).SelectFields
 	}
-	keys, err := j.keys(ctx, orgID, operator.KeySelectors())
+	keys, err := j.keys(ctx, orgID, j.start, j.end, operator.KeySelectors())
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +171,7 @@ func (j *joining) query(ctx context.Context, name string) (string, error) {
 	if !ok {
 		return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "query %s not found", name)
 	}
-	keys, err := j.keys(ctx, j.orgID, tracesstatementbuilder.KeySelectors(*query))
+	keys, err := j.keys(ctx, j.orgID, j.start, j.end, tracesstatementbuilder.KeySelectors(*query))
 	if err != nil {
 		return "", err
 	}

@@ -215,7 +215,8 @@ telemetrystore:
     token: ""
     # How long the names of attributes, metrics and services that were found are kept before the newest records are looked at again.
     keys_ttl: 1m
-    # How far back the tables are read for those names when the server starts. 0 is all there is.
+    # How far back the tables are read for those names when the server starts. 0 is all there is. What is asked about an older
+    # time has the names of that time looked for.
     keys_lookback: 24h
 
 ##################### Prometheus #####################

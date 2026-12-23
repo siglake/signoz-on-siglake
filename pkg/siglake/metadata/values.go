@@ -75,19 +75,11 @@ func (m *metadata) values(ctx context.Context, orgID valuer.UUID, selector *tele
 // holds tells of an attribute, by its name, its set and its type, whether some record since the time may have it. What
 // the catalog has found is trusted when it reaches back that far and knows one of the names; else all are looked for.
 func (r *records) holds(ctx context.Context, startMilli int64, names []string) (func(attribute) bool, error) {
-	known, err := r.All(ctx)
-	if err != nil {
-		return nil, err
-	}
 	// To look for the field in every set and type takes longer than to read what fields there were.
 	since := time.UnixMilli(startMilli)
-	if !r.Covers(since) {
-		if err := r.Reach(ctx, since); err != nil {
-			return nil, err
-		}
-		if known, err = r.All(ctx); err != nil {
-			return nil, err
-		}
+	known, err := r.All(ctx, since)
+	if err != nil {
+		return nil, err
 	}
 	some := false
 	for a := range known {
@@ -463,6 +455,7 @@ func (m *metadata) related(ctx context.Context, orgID valuer.UUID, selector *tel
 	wanted := querybuilder.QueryStringToKeysSelectors(selector.ExistingQuery)
 	for _, one := range wanted {
 		one.Signal = selector.Signal
+		one.StartUnixMilli, one.EndUnixMilli = start, selector.EndUnixMilli
 	}
 	keys, _, err := m.GetKeysMulti(ctx, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, m.flagger, wanted))
 	if err != nil {

@@ -23,20 +23,30 @@ type Operations struct {
 // OperationsOf gives those of a store.
 func OperationsOf(asks store.Store) *Operations {
 	return asks.Shared("operations", func() any {
-		return &Operations{store.Kept[Operation, int64]{Keeping: asks.Keeping(), Read: func(ctx context.Context, from time.Time, into map[Operation]int64) error {
-			return read(ctx, asks, from, into)
+		return &Operations{store.Kept[Operation, int64]{Keeping: asks.Keeping(), Read: func(ctx context.Context, from, until time.Time, into map[Operation]int64) error {
+			return read(ctx, asks, from, until, into)
 		}}}
 	}).(*Operations)
 }
 
-// parents is how long before a span its parent is looked for.
+// parents is how long before a span its parent is looked for, and after it, since clocks differ.
 const parents = time.Hour
 
-func read(ctx context.Context, asks store.Store, from time.Time, into map[Operation]int64) error {
+// EndedSince is the condition that a span ended at or after a time. A span's own time is that at which it began, and it is sent
+// when it has ended: by its beginning alone one of a job of an hour would be an hour late. The beginning is asked about too,
+// since the files are in its order.
+func EndedSince(from time.Time) string {
+	return fmt.Sprintf("timestamp_ns >= %d and end_timestamp_ns >= %d", from.Add(-store.Lateness).UnixNano(), from.UnixNano())
+}
+
+func read(ctx context.Context, asks store.Store, from, until time.Time, into map[Operation]int64) error {
 	child, parent := "true", "true"
 	if !from.IsZero() {
-		child = fmt.Sprintf("timestamp_ns >= %d", from.UnixNano())
-		parent = fmt.Sprintf("timestamp_ns >= %d", from.Add(-parents).UnixNano())
+		child, parent = EndedSince(from), EndedSince(from.Add(-parents))
+	}
+	if !until.IsZero() {
+		child += fmt.Sprintf(" and timestamp_ns < %d", until.UnixNano())
+		parent += fmt.Sprintf(" and timestamp_ns < %d", until.Add(parents).UnixNano())
 	}
 	table := asks.Table("traces")
 	asked, err := asks.Ask(ctx, fmt.Sprintf(`select service_name, span_name, max(timestamp_ns) from %[1]s where %[2]s and parent_span_id is null group by 1, 2
@@ -62,7 +72,10 @@ func (o *Operations) Begin() { o.kept.Begin() }
 
 // Since gives the operations with a span at or after a time, in nanoseconds.
 func (o *Operations) Since(ctx context.Context, start uint64) ([]Operation, error) {
-	all, err := o.kept.Having(ctx, func(all map[Operation]int64) bool { return len(all) > 0 })
+	all, err := o.kept.All(ctx, store.Since(start))
+	if err == nil && len(all) == 0 {
+		all, err = o.kept.Having(ctx, store.Lately, func(all map[Operation]int64) bool { return len(all) > 0 })
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +111,11 @@ func Among(operations []Operation) string {
 // ByService gives the names of the operations with a span at or after a time, those of the latest spans first, for the
 // services named or for all. SigNoz's pages expect the name of what a collector counts past its limit before them.
 func ByService(ctx context.Context, asks store.Store, start time.Time, services []string) (map[string][]string, error) {
-	all, err := OperationsOf(asks).kept.Having(ctx, func(all map[Operation]int64) bool {
+	kept := &OperationsOf(asks).kept
+	if _, err := kept.All(ctx, start); err != nil {
+		return nil, err
+	}
+	all, err := kept.Having(ctx, start, func(all map[Operation]int64) bool {
 		sent := map[string]bool{}
 		for operation, last := range all {
 			if last >= start.UnixNano() {

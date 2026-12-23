@@ -58,7 +58,7 @@ type question struct {
 
 func (b *builder) Build(ctx context.Context, orgID valuer.UUID, start, end uint64, requestType qbtypes.RequestType, q query, variables map[string]qbtypes.VariableItem) (*qbtypes.Statement, error) {
 	metricNames := querybuilder.FamilyMetricNames(ctx, orgID, b.flagger, q.Aggregations[0].MetricName)
-	keys, _, err := b.metadata.GetKeysMulti(ctx, orgID, metricsstatementbuilder.KeySelectors(ctx, orgID, b.flagger, q, metricNames))
+	keys, _, err := b.metadata.GetKeysMulti(ctx, orgID, sqlgen.Within(metricsstatementbuilder.KeySelectors(ctx, orgID, b.flagger, q, metricNames), start*milli, end*milli))
 	if err != nil {
 		return nil, err
 	}

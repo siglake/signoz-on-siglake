@@ -528,7 +528,7 @@ func (m *module) getMetricsExistence(ctx context.Context, metricNames []string) 
 	}
 
 	if m.asks != nil {
-		return present, m.existenceInSiglake(ctx, present)
+		return present, m.existenceInSiglake(ctx, metricNames, present)
 	}
 
 	sb := sqlbuilder.NewSelectBuilder()

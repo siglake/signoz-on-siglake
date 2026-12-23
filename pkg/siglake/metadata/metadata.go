@@ -3,8 +3,10 @@ package metadata
 import (
 	"context"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/SigNoz/signoz/pkg/factory"
 	"github.com/SigNoz/signoz/pkg/flagger"
@@ -169,18 +171,13 @@ const (
 )
 
 func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) ([]*telemetrytypes.TelemetryFieldKey, bool, error) {
-	known, err := r.Having(ctx, func(known map[attribute]bool) bool {
-		names := map[string]bool{}
-		for a := range known {
-			names[a.name] = true
+	var names []string
+	for _, selector := range selectors {
+		if selector.SelectorMatchType == telemetrytypes.FieldSelectorMatchTypeExact && selector.Name != "" {
+			names = append(names, selector.Name)
 		}
-		for _, selector := range selectors {
-			if selector.SelectorMatchType == telemetrytypes.FieldSelectorMatchTypeExact && selector.Name != "" && !names[selector.Name] && !r.isStatic(selector.Name) {
-				return false
-			}
-		}
-		return len(known) > 0
-	})
+	}
+	known, err := r.named(ctx, names, r.isStatic, startOf(selectors))
 	if err != nil {
 		return nil, false, err
 	}
@@ -237,6 +234,18 @@ func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKey
 		}
 	}
 	return keys, complete, nil
+}
+
+// startOf is the earliest time that is asked about, none where one selector says none.
+func startOf(selectors []*telemetrytypes.FieldKeySelector) time.Time {
+	start := int64(math.MaxInt64)
+	for _, selector := range selectors {
+		start = min(start, selector.StartUnixMilli)
+	}
+	if start <= 0 || start == math.MaxInt64 {
+		return store.Lately
+	}
+	return time.UnixMilli(start)
 }
 
 // isStatic reports whether a field of the name is a column.

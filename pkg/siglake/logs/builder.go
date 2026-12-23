@@ -41,7 +41,7 @@ func (b *builder) Build(
 	variables map[string]qbtypes.VariableItem,
 ) (*qbtypes.Statement, error) {
 	start, end = querybuilder.ToNanoSecs(start), querybuilder.ToNanoSecs(end)
-	keys, _, err := b.metadata.GetKeysMulti(ctx, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, selectors(query)))
+	keys, _, err := b.metadata.GetKeysMulti(ctx, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, sqlgen.Within(selectors(query), start, end)))
 	if err != nil {
 		return nil, err
 	}

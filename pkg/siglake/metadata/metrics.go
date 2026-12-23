@@ -47,7 +47,7 @@ func (m *metadata) metricKeys(ctx context.Context, selectors []*telemetrytypes.F
 			asked = append(asked, selector.Name)
 		}
 	}
-	known, err := metrics.LabelsWith(ctx, m.asks, stored, asked)
+	known, err := metrics.Labels(ctx, m.asks, stored, asked, startOf(selectors))
 	if err != nil {
 		return nil, false, err
 	}
@@ -157,7 +157,7 @@ func (m *metadata) metricValues(ctx context.Context, orgID valuer.UUID, selector
 		return selector.FieldContext == telemetrytypes.FieldContextUnspecified || selector.FieldContext == context
 	}
 	if selector.Name == name.Name && is(name.FieldContext) && (selector.FieldDataType == telemetrytypes.FieldDataTypeUnspecified || selector.FieldDataType == name.FieldDataType) {
-		known, err := metrics.CatalogOf(m.asks).All(ctx)
+		known, err := metrics.CatalogOf(m.asks).All(ctx, startOf([]*telemetrytypes.FieldKeySelector{selector.FieldKeySelector}))
 		if err != nil {
 			return nil, false, err
 		}
@@ -206,7 +206,7 @@ func (m *metadata) metricValues(ctx context.Context, orgID valuer.UUID, selector
 		}
 		conds = append(conds, "("+strings.Join(each, " or ")+")")
 	case within != "":
-		known, err := metrics.CatalogOf(m.asks).All(ctx)
+		known, err := metrics.CatalogOf(m.asks).All(ctx, startOf([]*telemetrytypes.FieldKeySelector{selector.FieldKeySelector}))
 		if err != nil {
 			return nil, false, err
 		}

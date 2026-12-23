@@ -43,8 +43,9 @@ func newBuilder(settings factory.ProviderSettings, asks store.Store, metadata te
 
 type query = qbtypes.QueryBuilderQuery[qbtypes.TraceAggregation]
 
-func (b *Builder) keys(ctx context.Context, orgID valuer.UUID, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
-	keys, _, err := b.metadata.GetKeysMulti(ctx, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, selectors))
+// keys are what the names are that a question about the spans from start to end, in nanoseconds, has.
+func (b *Builder) keys(ctx context.Context, orgID valuer.UUID, start, end uint64, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
+	keys, _, err := b.metadata.GetKeysMulti(ctx, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, sqlgen.Within(selectors, start, end)))
 	return keys, err
 }
 
@@ -84,7 +85,7 @@ func (b *Builder) BuildAmong(ctx context.Context, orgID valuer.UUID, start, end 
 		whole = len(query.SelectFields) == 0
 		query = tracesstatementbuilder.ExpandSelectFields(query)
 	}
-	keys, err := b.keys(ctx, orgID, tracesstatementbuilder.KeySelectors(query))
+	keys, err := b.keys(ctx, orgID, start, end, tracesstatementbuilder.KeySelectors(query))
 	if err != nil {
 		return nil, err
 	}

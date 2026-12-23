@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	"github.com/SigNoz/signoz/pkg/siglake/store"
@@ -129,7 +130,7 @@ func (s summed) Column(q qbtypes.QueryInfo, key *telemetrytypes.TelemetryFieldKe
 func Values(ctx context.Context, asks store.Store, name string, start, end uint64) (map[string]map[string]bool, error) {
 	stored := StoredNames(name)
 	sort.Strings(stored)
-	known, err := Labels(ctx, asks, stored)
+	known, err := Labels(ctx, asks, stored, nil, time.Unix(0, int64(start)))
 	if err != nil {
 		return nil, err
 	}

@@ -5,8 +5,10 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/SigNoz/signoz/pkg/siglake/metrics"
+	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/types/inframonitoringtypes"
 	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
 	"github.com/SigNoz/signoz/pkg/valuer"
@@ -44,27 +46,33 @@ func namesOf(groupBy []qbtypes.GroupByKey) []string {
 	return names
 }
 
-func (m *module) namesInSiglake(ctx context.Context, each func(metrics.Named)) error {
-	known, err := metrics.CatalogOf(m.asks).All(ctx)
+func eachNamed(known map[metrics.Stored]metrics.About, each func(metrics.Named)) {
 	for stored, about := range known {
 		for _, named := range stored.Names(about) {
 			each(named)
 		}
 	}
-	return err
 }
 
 func (m *module) statsInSiglake(ctx context.Context) (system, k8s bool, err error) {
-	err = m.namesInSiglake(ctx, func(named metrics.Named) {
+	known, err := metrics.CatalogOf(m.asks).All(ctx, siglakestore.Lately)
+	eachNamed(known, func(named metrics.Named) {
 		system = system || strings.HasPrefix(named.Name, "system.")
 		k8s = k8s || strings.HasPrefix(named.Name, "k8s.")
 	})
+	if err == nil && !system {
+		system, err = metrics.Some(ctx, m.asks, "metric_name like 'system.%'")
+	}
+	if err == nil && !k8s {
+		k8s, err = metrics.Some(ctx, m.asks, "metric_name like 'k8s.%'")
+	}
 	return system, k8s, err
 }
 
 func (m *module) earliestInSiglake(ctx context.Context, metricNames []string) (uint64, error) {
 	first := int64(math.MaxInt64)
-	err := m.namesInSiglake(ctx, func(named metrics.Named) {
+	known, err := metrics.Ever(ctx, m.asks, metricNames)
+	eachNamed(known, func(named metrics.Named) {
 		if named.First < first && slices.Contains(metricNames, named.Name) {
 			first = named.First
 		}
@@ -75,16 +83,22 @@ func (m *module) earliestInSiglake(ctx context.Context, metricNames []string) (u
 	return uint64(first) / milli, nil
 }
 
-func (m *module) existenceInSiglake(ctx context.Context, present map[string]bool) error {
-	return m.namesInSiglake(ctx, func(named metrics.Named) {
+func (m *module) existenceInSiglake(ctx context.Context, metricNames []string, present map[string]bool) error {
+	known, err := metrics.Ever(ctx, m.asks, metricNames)
+	eachNamed(known, func(named metrics.Named) {
 		if _, asked := present[named.Name]; asked {
 			present[named.Name] = true
 		}
 	})
+	return err
 }
 
 func (m *module) attributesInSiglake(ctx context.Context, metricNames []string, present map[string]bool) error {
-	known, err := metrics.Labels(ctx, m.asks, metrics.StoredNames(metricNames...))
+	var asked []string
+	for name := range present {
+		asked = append(asked, name)
+	}
+	known, err := metrics.Labels(ctx, m.asks, metrics.StoredNames(metricNames...), asked, time.Unix(0, 0))
 	if err != nil {
 		return err
 	}

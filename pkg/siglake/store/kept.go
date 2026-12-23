@@ -13,8 +13,20 @@ type Keeping struct {
 	// TTL is the time it is given as it is before newer records are read for more. Under a second nothing is kept at
 	// all, and each question reads the whole lookback.
 	TTL time.Duration
-	// Lookback is how far back the first reading goes, 0 for everything.
+	// Lookback is how far back the first reading goes, 0 for everything. What asks about an older time has the older
+	// records read when it does.
 	Lookback time.Duration
+}
+
+// Lately is the time to ask from where a question says none.
+var Lately time.Time
+
+// Since is the time of a number of nanoseconds, and Lately where that is none.
+func Since(nanos uint64) time.Time {
+	if nanos == 0 {
+		return Lately
+	}
+	return time.Unix(0, int64(nanos))
 }
 
 // overlap is how much of what was read before is read again: records arrive late, and out of order.
@@ -23,8 +35,8 @@ const overlap = 10 * time.Minute
 // Kept is one thing that is found and kept.
 type Kept[K comparable, V any] struct {
 	Keeping
-	// Read adds what the records since a time have, all of them when it is zero.
-	Read func(ctx context.Context, from time.Time, into map[K]V) error
+	// Read adds what the records from one time until another have, which is left out. A zero time is no bound.
+	Read func(ctx context.Context, from, until time.Time, into map[K]V) error
 
 	mu       sync.Mutex
 	found    map[K]V
@@ -33,6 +45,37 @@ type Kept[K comparable, V any] struct {
 	reaching *reach
 	// looked is when Having last read for more.
 	looked time.Time
+	// renewed is when the last day was last read whole.
+	renewed time.Time
+}
+
+const (
+	// Lateness is how long after their own time records are still found by themselves. A table has no time of arrival.
+	Lateness = 24 * time.Hour
+	// renewal is after how many times TTL records that came late are looked for, sooner after how many when a name is missed.
+	renewal, sooner = 60, 10
+)
+
+// Sooner has what came late looked for before it would be, since something was not found.
+func (k *Kept[K, V]) Sooner() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.TTL >= time.Second && k.found != nil {
+		k.renew(time.Now(), sooner)
+	}
+}
+
+// renew has the last day read again behind whoever asks, for what came later than what is read of it for each TTL.
+func (k *Kept[K, V]) renew(now time.Time, after time.Duration) {
+	if k.reaching != nil || now.Sub(k.renewed) < after*k.TTL {
+		return
+	}
+	from := now.Add(-Lateness)
+	if from.Before(k.since) {
+		from = k.since
+	}
+	k.renewed, k.reaching = now, &reach{from: from, done: make(chan struct{})}
+	go k.readBack(k.reaching)
 }
 
 // longestReach is the time that one reading of older records may take.
@@ -45,12 +88,31 @@ func (k *Kept[K, V]) Covers(from time.Time) bool {
 	return k.found != nil && !from.Before(k.since)
 }
 
-// All gives everything that was found. It is not to be changed.
-func (k *Kept[K, V]) All(ctx context.Context) (map[K]V, error) {
+// All gives everything that was found, among it all that the records since a time have. It is not to be changed. The
+// first who asks about an older time than anyone before waits until that has been read.
+func (k *Kept[K, V]) All(ctx context.Context, from time.Time) (map[K]V, error) {
+	found, err := k.lately(ctx, from)
+	if err != nil || from.IsZero() || k.TTL < time.Second || k.Covers(from) {
+		return found, err
+	}
+	if err := k.reach(ctx, from); err != nil {
+		return nil, err
+	}
+	return k.lately(ctx, from)
+}
+
+// lately gives what was found, with what the newest records have once it is old. Where nothing is kept it reads all that
+// is asked about.
+func (k *Kept[K, V]) lately(ctx context.Context, asked time.Time) (map[K]V, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	now := time.Now()
 	keeps := k.TTL >= time.Second && k.found != nil
+	if keeps {
+		k.renew(now, renewal)
+	} else {
+		k.renewed = now
+	}
 	if keeps && now.Sub(k.at) < k.TTL {
 		return k.found, nil
 	}
@@ -62,11 +124,11 @@ func (k *Kept[K, V]) All(ctx context.Context) (map[K]V, error) {
 	if keeps {
 		since = k.since
 		from = k.at.Add(-overlap)
-		for key, value := range k.found {
-			known[key] = value
-		}
+		maps.Copy(known, k.found)
+	} else if k.TTL < time.Second && !asked.IsZero() && asked.Before(from) {
+		since, from = asked, asked
 	}
-	if err := k.Read(ctx, from, known); err != nil {
+	if err := k.Read(ctx, from, time.Time{}, known); err != nil {
 		return nil, err
 	}
 	k.found, k.at, k.since = known, now, since
@@ -80,13 +142,21 @@ const (
 	late = time.Minute
 )
 
-// Having gives everything that was found, and when that has not what is looked for, with what came since the last reading
-// as well: a service that began to send a moment ago is not one that is not there.
-func (k *Kept[K, V]) Having(ctx context.Context, has func(map[K]V) bool) (map[K]V, error) {
-	found, err := k.All(ctx)
+// Having gives what was found. When that has not what is looked for, what came since the last reading is read as well, for
+// a service that began to send a moment ago is not one that is not there. And then the older records since a time, as in
+// All.
+func (k *Kept[K, V]) Having(ctx context.Context, from time.Time, has func(map[K]V) bool) (map[K]V, error) {
+	found, err := k.lately(ctx, from)
 	if err != nil || has(found) {
 		return found, err
 	}
+	if found, err = k.newest(ctx); err != nil || has(found) || from.IsZero() {
+		return found, err
+	}
+	return k.All(ctx, from)
+}
+
+func (k *Kept[K, V]) newest(ctx context.Context) (map[K]V, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	last := k.at
@@ -98,7 +168,7 @@ func (k *Kept[K, V]) Having(ctx context.Context, has func(map[K]V) bool) (map[K]
 		return k.found, nil
 	}
 	known := maps.Clone(k.found)
-	if err := k.Read(ctx, last.Add(-late), known); err != nil {
+	if err := k.Read(ctx, last.Add(-late), time.Time{}, known); err != nil {
 		return nil, err
 	}
 	k.found, k.looked = known, now
@@ -113,30 +183,30 @@ func (k *Kept[K, V]) Begin() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), longestReach)
 		defer cancel()
-		_, _ = k.All(ctx)
+		_, _ = k.All(ctx, Lately)
 	}()
 }
 
 // reach is a reading of older records that is under way.
 type reach struct {
-	from time.Time
-	done chan struct{}
-	err  error
+	from, until time.Time
+	done        chan struct{}
+	err         error
 }
 
-// Reach has the older records since a time read as well, and waits for it: a question about last week does so once. The
-// reading goes on when who asked has gone. Where nothing is kept it does nothing.
-func (k *Kept[K, V]) Reach(ctx context.Context, from time.Time) error {
+// reach has the older records since a time read as well, and waits for it: a question about last week does so once. The
+// reading goes on when who asked has gone.
+func (k *Kept[K, V]) reach(ctx context.Context, from time.Time) error {
 	k.mu.Lock()
-	if k.TTL < time.Second || k.found == nil || !from.Before(k.since) {
+	if k.found == nil || !from.Before(k.since) {
 		k.mu.Unlock()
 		return nil
 	}
 	r := k.reaching
 	if r == nil || from.Before(r.from) {
-		r = &reach{from: from, done: make(chan struct{})}
+		r = &reach{from: from, until: k.since, done: make(chan struct{})}
 		k.reaching = r
-		go k.reach(r)
+		go k.readBack(r)
 	}
 	k.mu.Unlock()
 	select {
@@ -147,11 +217,13 @@ func (k *Kept[K, V]) Reach(ctx context.Context, from time.Time) error {
 	}
 }
 
-func (k *Kept[K, V]) reach(r *reach) {
+func (k *Kept[K, V]) readBack(r *reach) {
 	ctx, cancel := context.WithTimeout(context.Background(), longestReach)
 	defer cancel()
-	older := map[K]V{}
-	err := k.Read(ctx, r.from, older)
+	k.mu.Lock()
+	known := maps.Clone(k.found)
+	k.mu.Unlock()
+	err := k.Read(ctx, r.from, r.until, known)
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	defer close(r.done)
@@ -162,10 +234,13 @@ func (k *Kept[K, V]) reach(r *reach) {
 		r.err = err
 		return
 	}
+	// What came meanwhile stays. Of a key that both have, Read has put the older records to what was known.
 	for key, value := range k.found {
-		older[key] = value
+		if _, ok := known[key]; !ok {
+			known[key] = value
+		}
 	}
-	k.found = older
+	k.found = known
 	if r.from.Before(k.since) {
 		k.since = r.from
 	}

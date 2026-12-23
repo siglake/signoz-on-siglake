@@ -20,7 +20,8 @@ type SiglakeConfig struct {
 	// before the newest records are looked at again.
 	KeysTTL time.Duration `mapstructure:"keys_ttl"`
 
-	// KeysLookback is how far back the tables are read for those names, 0 for all there is.
+	// KeysLookback is how far back the tables are read for those names at first, 0 for all there is. What is asked about an
+	// older time has the names of that time looked for.
 	KeysLookback time.Duration `mapstructure:"keys_lookback"`
 }
 
