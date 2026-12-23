@@ -42,6 +42,12 @@ func TestKeptReachesBack(t *testing.T) {
 	assert.Equal(t, map[string]bool{"new": true, "old": true}, found)
 }
 
+func TestKeptBegins(t *testing.T) {
+	k := Kept[string, bool]{Keeping: Keeping{TTL: time.Minute}, Read: records{"a": time.Now()}.read}
+	k.Begin()
+	require.Eventually(t, func() bool { return k.Covers(time.Now()) }, 5*time.Second, time.Millisecond, "nobody asked")
+}
+
 func TestKeptOfNothing(t *testing.T) {
 	k := Kept[string, bool]{Keeping: Keeping{TTL: time.Nanosecond}, Read: records{"a": time.Now()}.read}
 	_, err := k.All(context.Background())

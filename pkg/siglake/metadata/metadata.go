@@ -41,6 +41,9 @@ type records struct {
 	context telemetrytypes.FieldContext
 	static  []map[string]telemetrytypes.TelemetryFieldKey
 	source  sqlgen.Source
+	// told are the values of a field, for as long as the names of fields are kept: a menu asks for them again at every
+	// letter that is typed into it.
+	told *store.Told[listed]
 }
 
 var _ telemetrytypes.MetadataStore = (*metadata)(nil)
@@ -53,7 +56,7 @@ func New(settings factory.ProviderSettings, asks store.Store, fl flagger.Flagger
 		}
 		return newCatalog(asks, table, sets...)
 	}
-	return &metadata{
+	m := &metadata{
 		told:    &store.Told[map[string][]metrics.Named]{Keeping: asks.Keeping()},
 		metrics: &records{catalog: of("metrics", "point_attributes", false), signal: telemetrytypes.SignalMetrics, own: "point_attributes"},
 		logger:  factory.NewScopedProviderSettings(settings, "github.com/SigNoz/signoz/pkg/siglake/metadata").Logger(),
@@ -81,6 +84,13 @@ func New(settings factory.ProviderSettings, asks store.Store, fl flagger.Flagger
 			static:  []map[string]telemetrytypes.TelemetryFieldKey{tracestelemetryschema.SpanSearchScopeFields, tracestelemetryschema.IntrinsicFields, tracestelemetryschema.CalculatedFields},
 		},
 	}
+	m.logs.told, m.traces.told = &store.Told[listed]{Keeping: asks.Keeping()}, &store.Told[listed]{Keeping: asks.Keeping()}
+	// Each reads a day of a table the first time, which nobody need wait for.
+	m.logs.Begin()
+	m.traces.Begin()
+	traces.OperationsOf(asks).Begin()
+	metrics.CatalogOf(asks).Begin()
+	return m
 }
 
 func (m *metadata) GetKeys(ctx context.Context, orgID valuer.UUID, selector *telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, bool, error) {

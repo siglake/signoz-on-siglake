@@ -166,40 +166,46 @@ func (r *records) values(ctx context.Context, selector *telemetrytypes.FieldValu
 	wants := func(t telemetrytypes.FieldDataType) bool {
 		return selector.FieldDataType == telemetrytypes.FieldDataTypeUnspecified || selector.FieldDataType.TagDataType() == t.TagDataType()
 	}
-	like := sqlgen.Str("%" + sqlgen.LikeText(selector.Value) + "%")
 	holds, err := r.holds(ctx, start, names)
 	if err != nil {
 		return nil, false, err
 	}
-	var each, either []string
-	for _, name := range names {
-		places, yesOrNo := r.places(selector.FieldContext, name, holds)
-		if yesOrNo != "" {
-			either = append(either, yesOrNo+" is not null")
-		}
-		for _, place := range places {
-			conds := append([]string{}, when...)
-			var texts, numbers string
-			if place.Kind == sqlgen.Text {
-				if !wants(telemetrytypes.FieldDataTypeString) {
-					continue
+	// The questions for the values that have a text in them, of all where it is empty.
+	having := func(text string) (each []string, numbers bool) {
+		like := sqlgen.Str("%" + sqlgen.LikeText(text) + "%")
+		for _, name := range names {
+			places, _ := r.places(selector.FieldContext, name, holds)
+			for _, place := range places {
+				conds := append([]string{}, when...)
+				texts, number := place.SQL, "cast(null as double)"
+				if place.Kind == sqlgen.Text {
+					if !wants(telemetrytypes.FieldDataTypeString) {
+						continue
+					}
+					conds = append(conds, place.SQL+" <> ''", fmt.Sprintf("octet_length(%s) <= %d", place.SQL, longest))
+					if text != "" {
+						conds = append(conds, place.SQL+" ilike "+like)
+					}
+				} else {
+					if !wants(telemetrytypes.FieldDataTypeFloat64) {
+						continue
+					}
+					numbers = true
+					texts, number = "cast(null as varchar)", place.Numbered()
+					conds = append(conds, place.SQL+" <> 0")
+					if text != "" {
+						conds = append(conds, place.Texted()+" ilike "+like)
+					}
 				}
-				texts, numbers = place.SQL, "cast(null as double)"
-				conds = append(conds, place.SQL+" <> ''", fmt.Sprintf("octet_length(%s) <= %d", place.SQL, longest))
-				if selector.Value != "" {
-					conds = append(conds, place.SQL+" ilike "+like)
-				}
-			} else {
-				if !wants(telemetrytypes.FieldDataTypeFloat64) {
-					continue
-				}
-				texts, numbers = "cast(null as varchar)", place.Numbered()
-				conds = append(conds, place.SQL+" <> 0")
-				if selector.Value != "" {
-					conds = append(conds, place.Texted()+" ilike "+like)
-				}
+				each = append(each, fmt.Sprintf("select distinct %s as t, %s as n%s where %s", texts, number, from, strings.Join(conds, " and ")))
 			}
-			each = append(each, fmt.Sprintf("select distinct %s as t, %s as n%s where %s", texts, numbers, from, strings.Join(conds, " and ")))
+		}
+		return each, numbers
+	}
+	var either []string
+	for _, name := range names {
+		if _, yesOrNo := r.places(selector.FieldContext, name, holds); yesOrNo != "" {
+			either = append(either, yesOrNo+" is not null")
 		}
 	}
 	if !known && len(either) > 0 && selector.FieldDataType == telemetrytypes.FieldDataTypeUnspecified {
@@ -216,36 +222,91 @@ func (r *records) values(ctx context.Context, selector *telemetrytypes.FieldValu
 			return nil, false, err
 		}
 	}
+	each, numbers := having("")
 	if len(each) == 0 {
 		return found, true, nil
 	}
-	// One more than the limit says whether there are more.
+	all, err := r.told.Of(strings.Join(each, "\n"), func() (listed, bool, error) {
+		all, err := r.listed(ctx, each, max(limit, mostListed))
+		return all, true, err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if selector.Value != "" {
+		if all.whole && !numbers {
+			all = all.having(selector.Value)
+		} else {
+			each, _ := having(selector.Value)
+			if all, err = r.listed(ctx, each, limit); err != nil {
+				return nil, false, err
+			}
+		}
+	}
+	whole := all.whole
+	for i, one := range all.values {
+		if i == limit {
+			whole = false
+			break
+		}
+		if one.text != nil {
+			found.StringValues = append(found.StringValues, *one.text)
+		} else if one.number != nil {
+			found.NumberValues = append(found.NumberValues, *one.number)
+		}
+	}
+	return found, whole, nil
+}
+
+// mostListed is how many values of a field are read so that what is typed next is looked for among them.
+const mostListed = 1000
+
+// listed are values of a field, all it has or some.
+type listed struct {
+	values []listedValue
+	whole  bool
+}
+
+type listedValue struct {
+	text   *string
+	number *float64
+}
+
+func (l listed) having(text string) listed {
+	some := listed{whole: l.whole}
+	for _, one := range l.values {
+		if one.text != nil && strings.Contains(strings.ToLower(*one.text), strings.ToLower(text)) {
+			some.values = append(some.values, one)
+		}
+	}
+	return some
+}
+
+// listed asks for the values that the questions together give, no more than the limit.
+func (r *records) listed(ctx context.Context, each []string, limit int) (listed, error) {
 	sql := strings.Join(each, " union all ")
 	if len(each) > 1 {
 		sql = "select distinct t, n from (" + sql + ")"
 	}
+	// One more than the limit says whether there are more.
 	asked, err := r.asks.Ask(ctx, fmt.Sprintf("%s limit %d", sql, limit+1))
 	if err != nil {
-		return nil, false, err
+		return listed{}, err
 	}
 	defer asked.Close()
-	rows := 0
+	found := listed{whole: true}
 	for asked.Next() {
-		var text *string
-		var number *float64
-		if err := asked.Scan(&text, &number); err != nil {
-			return nil, false, err
+		var one listedValue
+		if err := asked.Scan(&one.text, &one.number); err != nil {
+			return listed{}, err
 		}
-		if rows++; rows > limit {
+		if len(found.values) == limit {
+			found.whole = false
 			break
 		}
-		if text != nil {
-			found.StringValues = append(found.StringValues, *text)
-		} else if number != nil {
-			found.NumberValues = append(found.NumberValues, *number)
-		}
+		found.values = append(found.values, one)
 	}
-	return found, rows <= limit, asked.Err()
+	return found, asked.Err()
 }
 
 func (m *metadata) GetRelatedValues(ctx context.Context, orgID valuer.UUID, selector *telemetrytypes.FieldValueSelector) ([]string, bool, error) {

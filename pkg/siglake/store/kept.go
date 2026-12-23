@@ -71,6 +71,18 @@ func (k *Kept[K, V]) All(ctx context.Context) (map[K]V, error) {
 	return known, nil
 }
 
+// Begin has the first reading done before anyone asks. Where it fails, whoever asks first reads.
+func (k *Kept[K, V]) Begin() {
+	if k.TTL < time.Second {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), longestReach)
+		defer cancel()
+		_, _ = k.All(ctx)
+	}()
+}
+
 // Reach has the older records since a time read as well, beside whoever asks: what they have is known to the questions
 // that come after. A question about last week does so once.
 func (k *Kept[K, V]) Reach(from time.Time) {
@@ -132,6 +144,11 @@ func (k *Told[V]) Of(question string, find func() (answer V, keep bool, err erro
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	for other, one := range k.told {
+		if at.Sub(one.at) >= k.TTL {
+			delete(k.told, other)
+		}
+	}
 	if k.told == nil || len(k.told) >= mostTold {
 		k.told = map[string]told[V]{}
 	}

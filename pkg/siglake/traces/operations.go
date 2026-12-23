@@ -57,6 +57,9 @@ join (select trace_id, span_id, service_name from %[1]s where %[3]s) p on c.trac
 	return asked.Err()
 }
 
+// Begin has them read before anyone asks.
+func (o *Operations) Begin() { o.kept.Begin() }
+
 // Since gives the operations with a span at or after a time, in nanoseconds.
 func (o *Operations) Since(ctx context.Context, start uint64) ([]Operation, error) {
 	all, err := o.kept.All(ctx)
