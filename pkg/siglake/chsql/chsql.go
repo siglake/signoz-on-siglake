@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 
 	chparser "github.com/AfterShip/clickhouse-sql-parser/parser"
@@ -63,7 +64,7 @@ func (r *reader) no(at chparser.Expr, format string, args ...any) error {
 func parse(statement string) (statements []chparser.Expr, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("%v", recovered)
+			err = errors.NewInternalf(errors.CodeInternal, "%v", recovered)
 		}
 	}()
 	return chparser.NewParser(statement).ParseStmts()

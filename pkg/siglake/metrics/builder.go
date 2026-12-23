@@ -236,7 +236,7 @@ func (q *question) rows(ctx context.Context, part Part, columns []string) (strin
 			return "", err
 		}
 		// The bucket is a group that was not asked for, so what is said of its name is not for the one who asked.
-		if first && !(q.agg.Type == metrictypes.HistogramType && q.groupBy[i].Name == boundLabel) {
+		if first && (q.agg.Type != metrictypes.HistogramType || q.groupBy[i].Name != boundLabel) {
 			q.warnings = append(q.warnings, selected.Warnings...)
 		}
 		sql := selected.SQL

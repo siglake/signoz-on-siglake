@@ -67,7 +67,7 @@ func (q *querier) collectInSiglake(ctx context.Context, asks siglakestore.Store)
 	for _, signal := range []string{"traces", "logs", "metrics"} {
 		count, last, err := counted(ctx, asks, signal)
 		if err != nil {
-			q.logger.DebugContext(ctx, "failed to collect stats of "+signal, errors.Attr(err))
+			q.logger.DebugContext(ctx, "failed to collect stats", slog.String("signal", signal), errors.Attr(err))
 			continue
 		}
 		stats["telemetry."+signal+".count"] = uint64(count)

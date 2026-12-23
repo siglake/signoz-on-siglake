@@ -8,6 +8,7 @@ that OTLP cannot carry is raised as Unsendable and not passed over.
 
 import datetime
 import hashlib
+import math
 from collections import defaultdict
 from typing import Any
 
@@ -200,9 +201,7 @@ def metrics_request(metrics: list[Any]) -> tuple[ExportMetricsServiceRequest, di
                 metric.histogram.aggregation_temporality = TEMPORALITY[temporality]
                 metric.histogram.data_points.extend(_histogram_points(name, points))
             else:
-                numbers = [
-                    NumberDataPoint(attributes=texts(_own(point.labels)), time_unix_nano=int(point.sample.unix_milli) * 1_000_000, as_double=float(point.value), flags=int(point.flags)) for point in points
-                ]
+                numbers = [NumberDataPoint(attributes=texts(_own(point.labels)), time_unix_nano=int(point.sample.unix_milli) * 1_000_000, as_double=float(point.value), flags=int(point.flags)) for point in points]
                 if kind == "Gauge":
                     metric.gauge.data_points.extend(numbers)
                 elif kind == "Sum":
@@ -212,9 +211,7 @@ def metrics_request(metrics: list[Any]) -> tuple[ExportMetricsServiceRequest, di
                 else:
                     raise Unsendable(f"a metric of type {kind!r}")
             made.append(metric)
-        request.resource_metrics.append(
-            ResourceMetrics(resource=Resource(attributes=texts(dict(resource))), scope_metrics=[ScopeMetrics(scope=InstrumentationScope(attributes=texts(dict(scope))), metrics=made)])
-        )
+        request.resource_metrics.append(ResourceMetrics(resource=Resource(attributes=texts(dict(resource))), scope_metrics=[ScopeMetrics(scope=InstrumentationScope(attributes=texts(dict(scope))), metrics=made)]))
     return request, renamed
 
 
@@ -244,8 +241,6 @@ EXPONENTIAL_SCALE = 7  # a base of 2^(1/128): narrower than the 1% of the sketch
 
 
 def exponential_request(metrics: list[Any]) -> ExportMetricsServiceRequest:
-    import math
-
     request = ExportMetricsServiceRequest()
     for given in metrics:
         series = given.time_series
@@ -276,11 +271,7 @@ def exponential_request(metrics: list[Any]) -> ExportMetricsServiceRequest:
         metric = Metric(name=series.metric_name, description=series.description, unit=series.unit)
         metric.exponential_histogram.aggregation_temporality = TEMPORALITY[series.temporality]
         metric.exponential_histogram.data_points.append(point)
-        request.resource_metrics.append(
-            ResourceMetrics(
-                resource=Resource(attributes=texts(series.resource_attrs)), scope_metrics=[ScopeMetrics(scope=InstrumentationScope(attributes=texts(series.scope_attrs)), metrics=[metric])]
-            )
-        )
+        request.resource_metrics.append(ResourceMetrics(resource=Resource(attributes=texts(series.resource_attrs)), scope_metrics=[ScopeMetrics(scope=InstrumentationScope(attributes=texts(series.scope_attrs)), metrics=[metric])]))
     return request
 
 

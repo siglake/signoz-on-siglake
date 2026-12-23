@@ -2,7 +2,6 @@ package querier
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"reflect"
 	"regexp"
@@ -15,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/flagger/flaggertest"
 	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
@@ -48,7 +48,7 @@ type oneConn struct {
 func (c oneConn) Query(_ context.Context, sql string, _ ...any) (driver.Rows, error) {
 	text, _, ok := sqlgen.Open(sql)
 	if !ok {
-		return nil, fmt.Errorf("not this program's: %s", sql)
+		return nil, errors.NewInternalf(errors.CodeInternal, "not this program's: %s", sql)
 	}
 	c.s.asked = append(c.s.asked, text)
 	return &oneRow{}, nil

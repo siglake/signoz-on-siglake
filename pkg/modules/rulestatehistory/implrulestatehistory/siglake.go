@@ -556,7 +556,7 @@ func holds(held any, op string, operand any) bool {
 		compiled, err := patterned(pattern)
 		return err == nil && compiled.MatchString(textOf(held))
 	}
-	order := 0
+	var order int
 	switch wanted := operand.(type) {
 	case float64:
 		number, ok := numberOf(held)

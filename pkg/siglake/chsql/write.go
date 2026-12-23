@@ -155,12 +155,14 @@ func (q *question) series(table string, since time.Time) (string, error) {
 	var scans []*scan
 	for _, ending := range metrics.Endings() {
 		read := func(f field) (sqlgen.Column, error) {
-			column, ok := ending.Beside(f.name)
-			if f.label {
-				if column, ok = ending.Label(f.name); !ok {
-					// The bounds of a histogram's buckets are named by their numbers, which SQL writes in another form.
-					return column, sqlgen.Unsupportedf("the label %s that the series of %ss have, in ClickHouse SQL", f.name, strings.TrimPrefix(ending.Suffix, "."))
-				}
+			if !f.label {
+				column, _ := ending.Beside(f.name)
+				return column, nil
+			}
+			column, ok := ending.Label(f.name)
+			if !ok {
+				// The bounds of a histogram's buckets are named by their numbers, which SQL writes in another form.
+				return column, sqlgen.Unsupportedf("the label %s that the series of %ss have, in ClickHouse SQL", f.name, strings.TrimPrefix(ending.Suffix, "."))
 			}
 			return column, nil
 		}

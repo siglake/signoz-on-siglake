@@ -57,9 +57,7 @@ def post(url: str, message, headers: dict[str, str] | None = None) -> None:
 
 TABLES = {
     "logs": [("signoz_logs", t) for t in ("logs_v2", "logs_v2_resource", "tag_attributes_v2", "logs_attribute_keys", "logs_resource_keys")],
-    "traces": [
-        ("signoz_traces", t) for t in ("signoz_index_v3", "traces_v3_resource", "tag_attributes_v2", "span_attributes_keys", "signoz_error_index_v2", "top_level_operations", "trace_summary", "dependency_graph_minutes_v2")
-    ],
+    "traces": [("signoz_traces", t) for t in ("signoz_index_v3", "traces_v3_resource", "tag_attributes_v2", "span_attributes_keys", "signoz_error_index_v2", "top_level_operations", "trace_summary", "dependency_graph_minutes_v2")],
     "metrics": [("signoz_metrics", t) for t in ("time_series_v4", "time_series_v4_6hrs", "time_series_v4_1day", "time_series_v4_1week", "samples_v4", "samples_v4_agg_5m", "samples_v4_agg_30m", "exp_hist", "metadata")],
 }
 
@@ -98,7 +96,10 @@ def collector(client, name: str, network, config: pathlib.Path, environment: dic
         container.reload()
         if container.status == "exited":
             raise RuntimeError(f"{name} ended: {container.logs(tail=30).decode()}")
-        port = lambda inner: (container.ports.get(f"{inner}/tcp") or [{}])[0].get("HostPort")
+
+        def port(inner):
+            return (container.ports.get(f"{inner}/tcp") or [{}])[0].get("HostPort")
+
         try:
             if port(13133) and requests.request("GET", f"http://127.0.0.1:{port(13133)}", timeout=2).status_code == 200:
                 return f"http://127.0.0.1:{port(4318)}"

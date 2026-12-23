@@ -122,7 +122,7 @@ func (c *Client) send(ctx context.Context, path, sql, accept string) (*http.Resp
 			return reply, nil
 		}
 		again := reply.StatusCode == http.StatusServiceUnavailable && try < tries
-		said := refusal(reply, sql)
+		said := refusal(reply)
 		if !again {
 			return nil, said
 		}
@@ -135,7 +135,7 @@ func (c *Client) send(ctx context.Context, path, sql, accept string) (*http.Resp
 }
 
 // refusal is the reader's reply to a question it did not answer, as SigNoz's kind of error.
-func refusal(reply *http.Response, sql string) error {
+func refusal(reply *http.Response) error {
 	defer reply.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(reply.Body, 64<<10))
 	var said struct {

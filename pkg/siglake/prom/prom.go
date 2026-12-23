@@ -17,6 +17,7 @@ import (
 	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	"github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/types/metrictypes"
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	promvalue "github.com/prometheus/prometheus/model/value"
 	"github.com/prometheus/prometheus/promql"
@@ -179,7 +180,7 @@ func (q *querier) lastOfStep(ctx context.Context, hints *storage.SelectHints) st
 func (q *querier) parts(ctx context.Context, from, to int64, matchers []*labels.Matcher) ([]metrics.Part, error) {
 	start, end := uint64(from)*milli, uint64(to+1)*milli
 	for _, m := range matchers {
-		if m.Name == labels.MetricName && m.Type == labels.MatchEqual && m.Value != "" {
+		if m.Name == model.MetricNameLabel && m.Type == labels.MatchEqual && m.Value != "" {
 			return metrics.Parts(ctx, q.asks, []string{m.Value}, start, end)
 		}
 	}
@@ -195,7 +196,7 @@ func (q *querier) parts(ctx context.Context, from, to int64, matchers []*labels.
 			}
 			fits := true
 			for _, m := range matchers {
-				fits = fits && (m.Name != labels.MetricName || m.Matches(named.Name))
+				fits = fits && (m.Name != model.MetricNameLabel || m.Matches(named.Name))
 			}
 			if fits {
 				seen[named.Name] = true
@@ -223,7 +224,7 @@ func conditions(part metrics.Part, matchers []*labels.Matcher) ([]string, error)
 	source := metrics.Source{Part: part}
 	conds := []string{fmt.Sprintf("(%s) in (0, 2)", part.Temporality())}
 	for _, m := range matchers {
-		if m.Name == labels.MetricName {
+		if m.Name == model.MetricNameLabel {
 			// The part is one of a name that fits, except where the name asked for is no metric's.
 			if !m.Matches(part.Name) {
 				conds = append(conds, "false")

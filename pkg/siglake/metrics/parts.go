@@ -87,19 +87,12 @@ func finite(columns ...string) string {
 const number = "coalesce(value_double, cast(value_int as double), 0.0)"
 
 // simple is a gauge or a sum, by the name it has.
-func simple(name string, types ...string) Part {
-	if len(types) == 0 {
-		types = []string{gauge, sum}
-	}
-	kind := metrictypes.SumType
-	if len(types) == 1 && types[0] == gauge {
-		kind = metrictypes.GaugeType
-	}
+func simple(name string) Part {
 	return Part{
 		Name:        name,
-		where:       []string{"metric_name = " + sqlgen.Str(name), fmt.Sprintf("metric_type in (%s)", literals(types)), finite("value_double")},
+		where:       []string{"metric_name = " + sqlgen.Str(name), fmt.Sprintf("metric_type in (%s)", literals([]string{gauge, sum})), finite("value_double")},
 		value:       number,
-		Type:        kind,
+		Type:        metrictypes.SumType,
 		temporality: "case when metric_type = 'gauge' then 0 else aggregation_temporality end",
 		monotonic:   "metric_type = 'sum' and is_monotonic",
 		unit:        "metric_unit",

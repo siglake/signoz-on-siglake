@@ -78,14 +78,6 @@ func (c Column) Lacks() string {
 	return c.SQL + " is null"
 }
 
-// filled is SQL with ClickHouse's empty value where the row has none.
-func (c Column) filled() string {
-	if c.Always {
-		return c.SQL
-	}
-	return fmt.Sprintf("coalesce(%s, %s)", c.SQL, c.zero())
-}
-
 // Texted is the column's value as text, as ClickHouse's toString gives it.
 func (c Column) Texted() string {
 	switch {

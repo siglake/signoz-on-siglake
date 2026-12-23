@@ -81,7 +81,7 @@ func tagsOf(tags []model.TagQueryParam, families bool) ([]string, *model.ApiErro
 				each[i] = strings.Join(there, " or ")
 				negated = tag.Operator == model.NotExistsOperator
 			default:
-				return nil, failed(fmt.Errorf("filter operator %s not supported", tag.Operator))
+				return nil, failed(fmt.Errorf("filter operator %s not supported", tag.Operator)) //nolint:forbidigo // SigNoz's words
 			}
 		}
 		cond := "(" + strings.Join(each, " or ") + ")"
@@ -207,7 +207,7 @@ func (r *reader) read(ctx context.Context, from string) ([]model.ErrorWithSpan, 
 	return each, nil
 }
 
-var errNoException = &model.ApiError{Typ: model.ErrorNotFound, Err: fmt.Errorf("Error/Exception not found")} //nolint:staticcheck // SigNoz's words
+var errNoException = &model.ApiError{Typ: model.ErrorNotFound, Err: fmt.Errorf("Error/Exception not found")} //nolint:forbidigo,staticcheck // SigNoz's words
 
 // at finds the exception of a group at a time, the one of an id or the first.
 func (r *reader) at(ctx context.Context, params *model.GetErrorParams, id string) (*model.ErrorWithSpan, *model.ApiError) {
@@ -223,7 +223,7 @@ func (r *reader) at(ctx context.Context, params *model.GetErrorParams, id string
 	return nil, errNoException
 }
 
-var errNoID = &model.ApiError{Typ: model.ErrorBadData, Err: fmt.Errorf("ErrorID missing from params")} //nolint:staticcheck // SigNoz's words
+var errNoID = &model.ApiError{Typ: model.ErrorBadData, Err: fmt.Errorf("ErrorID missing from params")} //nolint:forbidigo,staticcheck // SigNoz's words
 
 func (r *reader) GetErrorFromErrorID(ctx context.Context, params *model.GetErrorParams) (*model.ErrorWithSpan, *model.ApiError) {
 	if params.ErrorID == "" {

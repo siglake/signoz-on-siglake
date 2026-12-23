@@ -47,8 +47,8 @@ func failed(err error) *model.ApiError {
 	return &model.ApiError{Typ: model.ErrorExec, Err: err}
 }
 
-func refused(format string, args ...any) *model.ApiError {
-	return &model.ApiError{Typ: model.ErrorNotImplemented, Err: sqlgen.Unsupportedf(format, args...)}
+func refused(what string) *model.ApiError {
+	return &model.ApiError{Typ: model.ErrorNotImplemented, Err: sqlgen.Unsupportedf("%s", what)}
 }
 
 func (r *reader) spansTable() string { return r.asks.Table("traces") }
@@ -114,7 +114,7 @@ func (r *reader) ofResource(ctx context.Context, orgID valuer.UUID, tags []model
 		case model.NotInOperator:
 			conds = append(conds, fmt.Sprintf("%s not in (%s)", text, sqlgen.Strs(tag.StringValues)))
 		default:
-			return nil, fmt.Errorf("operator %s not supported", tag.Operator)
+			return nil, fmt.Errorf("operator %s not supported", tag.Operator) //nolint:forbidigo // SigNoz's words
 		}
 	}
 	return conds, nil
@@ -161,7 +161,7 @@ func (r *reader) GetServices(ctx context.Context, orgID valuer.UUID, params *mod
 func (r *reader) GetTopOperations(ctx context.Context, orgID valuer.UUID, params *model.GetTopOperationsParams) (*[]model.TopOperationsItem, *model.ApiError) {
 	tagged, err := r.ofResource(ctx, orgID, params.Tags)
 	if err != nil {
-		return nil, failed(fmt.Errorf("error in processing sql query"))
+		return nil, failed(fmt.Errorf("error in processing sql query")) //nolint:forbidigo // SigNoz's words
 	}
 	conds := append(append(between(*params.Start, *params.End), "service_name = "+sqlgen.Str(params.ServiceName)), tagged...)
 	limit := ""
@@ -325,7 +325,7 @@ func (r *reader) SearchTraces(ctx context.Context, params *model.SearchTracesPar
 		return nil, err
 	}
 	if bounds.NumSpans > uint64(params.MaxSpansInTrace) {
-		return nil, fmt.Errorf("max spans allowed in trace limit reached, please contact support for more details")
+		return nil, fmt.Errorf("max spans allowed in trace limit reached, please contact support for more details") //nolint:forbidigo // SigNoz's words
 	}
 	kept, err := traces.OldSpans(ctx, r.asks, params.TraceID, bounds)
 	if err != nil {
@@ -414,7 +414,7 @@ func (r *reader) CheckClickHouse(ctx context.Context) error {
 // GetLatestReceivedMetric is asked by the page of an integration, which shows whether its metrics come in and from where.
 func (r *reader) GetLatestReceivedMetric(ctx context.Context, _ valuer.UUID, names []string, _ map[string]string) (*model.MetricStatus, *model.ApiError) {
 	if len(names) == 0 {
-		return nil, model.BadRequest(fmt.Errorf("atleast 1 metric name must be specified"))
+		return nil, model.BadRequest(fmt.Errorf("atleast 1 metric name must be specified")) //nolint:forbidigo // SigNoz's words
 	}
 	name, labels, at, err := metrics.Newest(ctx, r.asks, names)
 	if err != nil {

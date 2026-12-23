@@ -246,7 +246,7 @@ func (s Source) spanScope(name string, op qbtypes.FilterOperator, value any) (st
 	if op != qbtypes.FilterOperatorEqual {
 		return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "span scope field %s only supports '=' operator", name)
 	}
-	is := false
+	var is bool
 	switch v := value.(type) {
 	case bool:
 		is = v

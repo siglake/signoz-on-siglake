@@ -67,7 +67,9 @@ def test_missing():
 
 
 def test_series_by_their_labels():
-    series = lambda v, x: {"labels": [{"key": {"name": "s"}, "value": v}], "values": [{"timestamp": 1, "value": x}]}
+    def series(v, x):
+        return {"labels": [{"key": {"name": "s"}, "value": v}], "values": [{"timestamp": 1, "value": x}]}
+
     a, b = {"series": [series("a", 1), series("b", 2)]}, {"series": [series("b", 2), series("a", 1)]}
     assert held({}, a, b).differences == []
     assert held({}, a, {"series": [series("b", 2), series("a", 2)]}).differences
@@ -75,7 +77,9 @@ def test_series_by_their_labels():
 
 
 def test_when_a_rule_was_looked_at():
-    at = lambda ms: {"items": [{"unixMilli": ms, "relatedLogsLink": f"q=x&startTime={ms}000000&endTime={ms}"}]}
+    def at(ms):
+        return {"items": [{"unixMilli": ms, "relatedLogsLink": f"q=x&startTime={ms}000000&endTime={ms}"}]}
+
     history = "/api/v2/rules/a/history/timeline"
     assert compare(history, {}, (200, at(1797965689191)), (200, at(1797965690000))).allowed == {"evaluated": 2}
     assert compare(history, {}, (200, at(1797965689191)), (200, at(1797965989191))).differences
@@ -83,14 +87,18 @@ def test_when_a_rule_was_looked_at():
 
 
 def test_what_a_rule_found():
-    of = lambda value: {"items": [{"value": value}]}
+    def of(value):
+        return {"items": [{"value": value}]}
+
     history = "/api/v2/rules/a/history/timeline"
     assert compare(history, {}, (200, of(1045000000)), (200, of(1044999900))).allowed == {"percentile": 1}
     assert compare(history, {}, (200, of(1045000000)), (200, of(1044990000))).differences
 
 
 def test_an_alert_of_no_data():
-    at = lambda seen, mark, name="till": {"items": [{"fingerprint": mark, "labels": [{"key": {"name": "lastSeen"}, "value": seen}, {"key": {"name": "alertname"}, "value": name}]}]}
+    def at(seen, mark, name="till"):
+        return {"items": [{"fingerprint": mark, "labels": [{"key": {"name": "lastSeen"}, "value": seen}, {"key": {"name": "alertname"}, "value": name}]}]}
+
     history = "/api/v2/rules/a/history/timeline"
     assert compare(history, {}, (200, at("2026-12-22 22:07:55", 1)), (200, at("2026-12-22 22:07:47", 2))).allowed == {"evaluated": 1}
     assert compare(history, {}, (200, at("2026-12-22 22:07:55", 1)), (200, at("2026-12-22 22:17:47", 2))).differences
@@ -98,38 +106,59 @@ def test_an_alert_of_no_data():
 
 
 def test_records_that_measure_the_same():
-    records = lambda *rows: {"records": [{"hostName": name, "cpu": cpu} for name, cpu in rows]}
+    def records(*rows):
+        return {"records": [{"hostName": name, "cpu": cpu} for name, cpu in rows]}
+
     assert held({}, records(("a", 1), ("b", 1)), records(("b", 1), ("a", 1))).allowed == {"ties": 1}
     assert held({}, records(("a", 2), ("b", 1)), records(("b", 1), ("a", 2))).differences
 
 
 def test_an_export():
     export = "/api/v1/export_raw_data?format=csv"
-    lines = lambda i, body: ["timestamp,id,body", f'2,{i}1,"{body}, or so"', f"1,{i}2,y"]
+
+    def lines(i, body):
+        return ["timestamp,id,body", f'2,{i}1,"{body}, or so"', f"1,{i}2,y"]
+
     assert compare(export, {}, (200, lines("a", "x")), (200, lines("b", "x"))).allowed == {"id": 2}
     assert compare(export, {}, (200, lines("a", "x")), (200, lines("b", "z"))).differences
-    one = lambda i, body: {"timestamp": "1", "id": i, "body": body}
+
+    def one(i, body):
+        return {"timestamp": "1", "id": i, "body": body}
+
     assert compare(export, {}, (200, one("a", "x")), (200, one("b", "x"))).allowed == {"id": 1}
     assert compare(export, {}, (200, one("a", "x")), (200, [])).differences
 
 
 def test_what_stock_says_in_any_order():
-    table = lambda query, kind: {"columns": [{"name": "service", "queryName": query, "columnType": kind}]}
+    def table(query, kind):
+        return {"columns": [{"name": "service", "queryName": query, "columnType": kind}]}
+
     assert held({}, table("a", "group"), table("b", "group")).allowed == {"merged": 1}
     assert held({}, table("a", "aggregation"), table("b", "aggregation")).differences
-    said = lambda text: {"error": {"message": text}}
+
+    def said(text):
+        return {"error": {"message": text}}
+
     assert held({}, said("10 for web and 12 for api"), said("12 for api and 10 for web")).differences == []
     assert held({}, said("10 for web"), said("11 for web")).differences
-    warned = lambda *keys: {"warnings": [{"message": f"Key `name` is ambiguous: [{' '.join(keys)}]. Say which"}]}
+
+    def warned(*keys):
+        return {"warnings": [{"message": f"Key `name` is ambiguous: [{' '.join(keys)}]. Say which"}]}
+
     assert held({}, warned("name=a", "name=b"), warned("name=b", "name=a")).allowed == {"words": 1}
     assert held({}, warned("name=a", "name=b"), warned("name=a")).differences
 
 
 def test_a_level_and_a_member_of_a_group():
-    graph = lambda *spans: {"data": {"spans": [[{"spanId": "root"}], [{"spanId": s} for s in spans]]}}
+    def graph(*spans):
+        return {"data": {"spans": [[{"spanId": "root"}], [{"spanId": s} for s in spans]]}}
+
     assert held({}, graph("a", "b"), graph("b", "a"), "/api/v3/traces/x/flamegraph").allowed == {"level": 1}
     assert held({}, graph("a", "b"), graph("b", "c"), "/api/v3/traces/x/flamegraph").differences
-    pods = lambda space, node: {"data": {"records": [{"cpu": 1, "meta": {"space": space, "node": node}}]}}
+
+    def pods(space, node):
+        return {"data": {"records": [{"cpu": 1, "meta": {"space": space, "node": node}}]}}
+
     asked = {"json": {"groupBy": [{"name": "space"}]}}
     path = "/api/v2/infra_monitoring/pods"
     assert held(asked, pods("s", "n1"), pods("s", "n2"), path).allowed == {"one of a group": 1}
@@ -139,26 +168,35 @@ def test_a_level_and_a_member_of_a_group():
 
 
 def test_live_tail_and_the_word_on_bodies():
-    said = lambda *rows: [{"timestamp": t, "data": {"body": b, "id": i}} for t, b, i in rows]
+    def said(*rows):
+        return [{"timestamp": t, "data": {"body": b, "id": i}} for t, b, i in rows]
+
     path = "/api/v3/logs/livetail"
     assert held({}, said(("1", "x", "a1"), ("2", "y", "a2")), said(("1", "x", "b1"), ("2", "y", "b2")), path).allowed == {"id": 2}
     assert held({}, said(("1", "x", "a1"), ("2", "y", "a2")), said(("2", "y", "b2"), ("1", "x", "b1")), path).differences
     assert held({}, said(("1", "x", "a1")), ["event: error", "refused"], path).differences
-    warned = lambda *texts: {"data": {"warning": {"warnings": [{"message": text} for text in texts]}}}
+
+    def warned(*texts):
+        return {"data": {"warning": {"warnings": [{"message": text} for text in texts]}}}
+
     unread = "a name that nobody knows is not looked for inside the JSON of a log's body on Siglake"
     assert held({}, warned("no key"), warned("no key", unread)).allowed == {"body not looked in": 1}
     assert held({}, warned("no key"), warned("no", unread)).differences
 
 
 def test_a_statement_is_each_stores_own():
-    shown = lambda sql: {"data": {"compositeQuery": {"A": {"statements": [{"db.statement.query": sql, "db.statement.args": [], "estimate": []}], "warnings": []}}}}
+    def shown(sql):
+        return {"data": {"compositeQuery": {"A": {"statements": [{"db.statement.query": sql, "db.statement.args": [], "estimate": []}], "warnings": []}}}}
+
     path = "/api/v5/query_range/preview"
     assert held({}, shown("SELECT 1"), shown("select 2"), path).allowed == {"statement": 3}
     assert held({}, shown("SELECT 1"), shown(""), path).differences
 
 
 def test_two_sketches():
-    asked = lambda name: {"json": {"metricName": name, "spaceAggregation": "p99"}}
+    def asked(name):
+        return {"json": {"metricName": name, "spaceAggregation": "p99"}}
+
     assert held(asked("exp_histogram"), {"v": 907.031}, {"v": 896.766}).allowed == {"sketch": 1}
     assert held(asked("exp_histogram"), {"v": 907.031}, {"v": 880.0}).differences
     assert held(asked("another"), {"v": 907.031}, {"v": 896.766}).differences
@@ -171,7 +209,9 @@ def test_a_span_without_a_trace():
 
 
 def test_bodies_not_looked_in_are_told_of_in_a_preview():
-    said = lambda *warnings: {"data": {"compositeQuery": {"A": {"warnings": list(warnings)}}}}
+    def said(*warnings):
+        return {"data": {"compositeQuery": {"A": {"warnings": list(warnings)}}}}
+
     path = "/api/v5/query_range/preview"
     told = "a name that no record was found to have is not looked for inside the JSON of a log's body on Siglake"
     assert held({}, said("key `a` not found"), said("key `a` not found", told), path).allowed == {"body not looked in": 1}
@@ -179,17 +219,24 @@ def test_bodies_not_looked_in_are_told_of_in_a_preview():
 
 
 def test_a_list_cut_at_its_limit():
-    keys = lambda complete, *names: {"data": {"complete": complete, "keys": {n: [{"name": n}] for n in names}}}
+    def keys(complete, *names):
+        return {"data": {"complete": complete, "keys": {n: [{"name": n}] for n in names}}}
+
     assert held({}, keys(False, "a", "b"), keys(False, "a", "c"), "/api/v1/fields/keys").allowed == {"cut": 1}
     assert held({}, keys(True, "a", "b"), keys(True, "a", "c"), "/api/v1/fields/keys").differences
     assert held({}, keys(False, "a", "b"), keys(False, "a"), "/api/v1/fields/keys").differences
-    values = lambda complete, *found: {"data": {"complete": complete, "values": {"stringValues": list(found)}}}
+
+    def values(complete, *found):
+        return {"data": {"complete": complete, "values": {"stringValues": list(found)}}}
+
     assert held({}, values(False, "a"), values(False, "b"), "/api/v1/fields/values").allowed == {"cut": 1}
     assert held({}, values(True, "a"), values(True, "b"), "/api/v1/fields/values").differences
 
 
 def test_what_a_server_makes_of_its_own() -> None:
-    made = lambda name, ends: (200, {"data": {"name": name, "expiresAt": ends}})
+    def made(name, ends):
+        return (200, {"data": {"name": name, "expiresAt": ends}})
+
     here, there = made("alpha-copy-08gwnn52", "2026-12-24T21:03:36.991Z"), made("alpha-copy-mbsnxfm9", "2026-12-24T21:03:37.002Z")
     held = compare("/api/v2/dashboards/1/clone", {}, here, there, asks=False)
     assert not held.differences and held.allowed == {"generated": 1, "expires": 1}

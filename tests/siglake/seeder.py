@@ -17,7 +17,6 @@ from fixtures import seed_golden_dataset
 from seeder import server
 from siglake import otlp
 
-
 SETTLE = float(os.environ.get("SEED_SETTLE", "4"))
 
 

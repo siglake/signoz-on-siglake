@@ -244,8 +244,9 @@ func (m *module) nodeConditionsInSiglake(ctx context.Context, orgID valuer.UUID,
 	result := map[string]nodeConditionCounts{}
 	for _, one := range found {
 		ready, not := one.Value == inframonitoringtypes.NodeConditionNumReady, one.Value == inframonitoringtypes.NodeConditionNumNotReady
-		if len(wanted) > 0 && !(ready && slices.Contains(wanted, inframonitoringtypes.NodeConditionReady)) &&
-			!(not && slices.ContainsFunc(wanted, func(c inframonitoringtypes.NodeCondition) bool { return c != inframonitoringtypes.NodeConditionReady })) {
+		asked := len(wanted) == 0 || ready && slices.Contains(wanted, inframonitoringtypes.NodeConditionReady) ||
+			not && slices.ContainsFunc(wanted, func(c inframonitoringtypes.NodeCondition) bool { return c != inframonitoringtypes.NodeConditionReady })
+		if !asked {
 			continue
 		}
 		group := compositeKeyFromList(one.By[1:])

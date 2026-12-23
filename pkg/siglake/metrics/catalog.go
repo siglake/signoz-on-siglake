@@ -291,16 +291,16 @@ func Has(name, stored, kind string) (suffix string, ok bool) {
 	if !ok {
 		return "", false
 	}
-	switch {
-	case suffix == "":
+	switch suffix {
+	case "":
 		return "", kind == gauge || kind == sum || kind == exponential
-	case suffix == ".count" || suffix == ".sum":
+	case ".count", ".sum":
 		return suffix, kind == histogram || kind == exponential || kind == summary
-	case suffix == ".min" || suffix == ".max":
+	case ".min", ".max":
 		return suffix, kind == histogram || kind == exponential
-	case suffix == ".bucket":
+	case ".bucket":
 		return suffix, kind == histogram
-	case suffix == ".quantile":
+	case ".quantile":
 		return suffix, kind == summary
 	}
 	return "", false

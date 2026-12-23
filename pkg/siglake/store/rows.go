@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"reflect"
 	"strings"
 	"time"
@@ -143,7 +142,7 @@ func (r *rows) value(c *column) any {
 	case sqlgen.AsNumbers:
 		out := map[string]float64{}
 		for i := range c.From {
-			switch m := r.Rows.Value(c.first + i).(type) {
+			switch m := r.Value(c.first + i).(type) {
 			case map[string]int64:
 				for k, v := range m {
 					out[k] = float64(v)
@@ -159,7 +158,7 @@ func (r *rows) value(c *column) any {
 	case sqlgen.AsTexts:
 		out := map[string]string{}
 		for i := range c.From {
-			switch m := r.Rows.Value(c.first + i).(type) {
+			switch m := r.Value(c.first + i).(type) {
 			case map[string]string:
 				for k, v := range m {
 					out[k] = v
@@ -175,20 +174,20 @@ func (r *rows) value(c *column) any {
 		}
 		return out
 	case sqlgen.AsTime:
-		ns, _ := r.Rows.Value(c.first).(int64)
+		ns, _ := r.Value(c.first).(int64)
 		return time.Unix(0, ns).UTC()
 	case sqlgen.AsEvents:
-		return events(r.Rows.Value(c.first))
+		return events(r.Value(c.first))
 	case sqlgen.AsLinks:
-		return links(r.Rows.Value(c.first), r.Rows.Value(c.first+1), r.Rows.Value(c.first+2))
+		return links(r.Value(c.first), r.Value(c.first+1), r.Value(c.first+2))
 	case sqlgen.AsScope:
-		return map[string]any{"name": r.Rows.Value(c.first), "version": r.Rows.Value(c.first + 1), "attributes": r.merged(c.first + 2)}
+		return map[string]any{"name": r.Value(c.first), "version": r.Value(c.first + 1), "attributes": r.merged(c.first + 2)}
 	case sqlgen.AsDocument:
 		return telemetrystoretypes.NewJSONValue(*document(r.merged(c.first)))
 	case sqlgen.AsScopeDocument:
-		return telemetrystoretypes.NewJSONValue(*document(map[string]any{"name": r.Rows.Value(c.first), "version": r.Rows.Value(c.first + 1), "attributes": document(r.merged(c.first + 2))}))
+		return telemetrystoretypes.NewJSONValue(*document(map[string]any{"name": r.Value(c.first), "version": r.Value(c.first + 1), "attributes": document(r.merged(c.first + 2))}))
 	}
-	value := r.Rows.Value(c.first)
+	value := r.Value(c.first)
 	if m, ok := value.(map[string]float64); ok {
 		delete(m, IDAttribute)
 	}
@@ -199,7 +198,7 @@ func (r *rows) value(c *column) any {
 func (r *rows) merged(first int) map[string]any {
 	attributes := map[string]any{}
 	for i := range 4 {
-		switch m := r.Rows.Value(first + i).(type) {
+		switch m := r.Value(first + i).(type) {
 		case map[string]string:
 			whole(attributes, m)
 		case map[string]int64:
@@ -317,8 +316,8 @@ func (r *rows) Next() bool {
 	if r.Rows.Next() {
 		return true
 	}
-	if r.scanned != nil && r.Rows.Err() == nil {
-		r.scanned(r.Rows.Stats())
+	if r.scanned != nil && r.Err() == nil {
+		r.scanned(r.Stats())
 		r.scanned = nil
 	}
 	return false
@@ -351,7 +350,7 @@ func Assign(dest, value any) error {
 	}
 	into := reflect.ValueOf(dest)
 	if into.Kind() != reflect.Pointer || into.IsNil() {
-		return fmt.Errorf("%T is no place for a value", dest)
+		return errors.NewInternalf(errors.CodeInternal, "%T is no place for a value", dest)
 	}
 	return assign(into.Elem(), value)
 }
@@ -378,7 +377,7 @@ func assign(into reflect.Value, value any) error {
 		into.Set(from)
 		return nil
 	case into.Kind() == reflect.String && from.Kind() != reflect.String:
-		return fmt.Errorf("%T is not read into %s", value, into.Type())
+		return errors.NewInternalf(errors.CodeInternal, "%T is not read into %s", value, into.Type())
 	case into.Kind() == reflect.Bool && from.CanInt():
 		into.SetBool(from.Int() != 0)
 		return nil
@@ -406,5 +405,5 @@ func assign(into reflect.Value, value any) error {
 		into.Set(from.Convert(into.Type()))
 		return nil
 	}
-	return fmt.Errorf("%T is not read into %s", value, into.Type())
+	return errors.NewInternalf(errors.CodeInternal, "%T is not read into %s", value, into.Type())
 }

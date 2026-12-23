@@ -185,7 +185,7 @@ type hooked struct {
 
 func (h *hooked) Close() error {
 	if h.ended != nil {
-		h.ended(h.rows.Err())
+		h.ended(h.Err())
 		h.ended = nil
 	}
 	return h.rows.Close()

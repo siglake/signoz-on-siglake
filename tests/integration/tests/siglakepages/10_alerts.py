@@ -99,11 +99,20 @@ def test_each_kind_fires_and_clears(ask: Callable, channel: str, notification_ch
     at = datetime.now(tz=UTC).replace(second=0, microsecond=0) - timedelta(minutes=1)
     since = int((at - timedelta(minutes=10)).timestamp() * 1000)
     shop = {"service.name": "till"}
-    second = lambda n: at + timedelta(seconds=5, milliseconds=200 * n)
+
+    def second(n):
+        return at + timedelta(seconds=5, milliseconds=200 * n)
+
     insert_logs([Logs(timestamp=second(n), resources=shop, severity_text="ERROR" if n % 4 else "INFO", body=f"card refused {n}" if n % 2 else "paid") for n in range(20)])
-    span = lambda n, **more: Traces(timestamp=second(n), duration=timedelta(milliseconds=100 * n), trace_id=TraceIdGenerator.trace_id(), span_id=TraceIdGenerator.span_id(), parent_span_id="", status_code=TracesStatusCode.STATUS_CODE_OK, resources=shop, **more)
+
+    def span(n, **more):
+        return Traces(timestamp=second(n), duration=timedelta(milliseconds=100 * n), trace_id=TraceIdGenerator.trace_id(), span_id=TraceIdGenerator.span_id(), parent_span_id="", status_code=TracesStatusCode.STATUS_CODE_OK, resources=shop, **more)
+
     talks = {"gen_ai.request.model": "m", "gen_ai.operation.name": "chat", "gen_ai.usage.input_tokens": 700, "gen_ai.usage.output_tokens": 90}
-    raised = lambda n: [TracesEvent(name="exception", timestamp=second(n), attribute_map={"exception.type": "OSError" if n % 3 == 0 else "ValueError", "exception.message": f"no {n}"})]
+
+    def raised(n):
+        return [TracesEvent(name="exception", timestamp=second(n), attribute_map={"exception.type": "OSError" if n % 3 == 0 else "ValueError", "exception.message": f"no {n}"})]
+
     insert_traces([span(n, name="POST /pay", kind=TracesKind.SPAN_KIND_SERVER, events=raised(n)) for n in range(12)] + [span(n, name="chat m", kind=TracesKind.SPAN_KIND_CLIENT, attributes=talks) for n in range(3)])
     insert_metrics([Metrics("queue.depth", {"service.name": "till", "lane": f"l{n % 2}"}, resource_attributes=shop, timestamp=second(n), value=30 + n, type_="Gauge", is_monotonic=False, temporality="Unspecified") for n in range(20)])
 

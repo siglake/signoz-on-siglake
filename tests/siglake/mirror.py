@@ -243,7 +243,10 @@ class Mirror:
             while len(other_heard) < len(heard) and time.monotonic() < until:
                 time.sleep(0.1)
             time.sleep(1)  # for what the other says too much
-            said = lambda response, all_heard: pytypes.SimpleNamespace(status_code=response.status_code, text="\n".join(all_heard))
+
+            def said(response, all_heard):
+                return pytypes.SimpleNamespace(status_code=response.status_code, text="\n".join(all_heard))
+
             self.note(True, method, path, kwargs, said(stock, heard), said(other, list(other_heard)), took, time.monotonic() - began, 0)
 
         stock.iter_lines = lambda *args, **more: listen(lines(*args, **more), heard)
@@ -281,7 +284,9 @@ class Mirror:
             self.known[a] = b
 
     def held(self, asks: bool, path: str, kwargs: dict, stock: Any, other: Any) -> tuple[Any, Any, Any, dict]:
-        read = lambda r: _json(r.text)
+        def read(r):
+            return _json(r.text)
+
         said, other_said = read(stock), read(other)
         asked = {k: kwargs[k] for k in ("params", "json", "data") if kwargs.get(k) is not None}
         # The names of metrics that OTLP cannot carry are put back before the two are held together.

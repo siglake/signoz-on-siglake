@@ -165,7 +165,10 @@ class Comparison:
         elif isinstance(a, dict) and isinstance(b, dict):
             if "/history" in self.path and looked_at_last(a, b):
                 self.allowed["evaluated"] += 1
-                without = lambda item: {k: v for k, v in item.items() if k not in ("fingerprint", "labels")} | {"labels": [label for label in item["labels"] if label["key"]["name"] != "lastSeen"]}
+
+                def without(item):
+                    return {k: v for k, v in item.items() if k not in ("fingerprint", "labels")} | {"labels": [label for label in item["labels"] if label["key"]["name"] != "lastSeen"]}
+
                 a, b = without(a), without(b)
             for key in sorted(set(a) | set(b)):
                 if key in STATEMENT and self.path.startswith("/api/v5/query_range/preview"):
@@ -231,7 +234,10 @@ class Comparison:
         elif where.endswith((".series", ".predictedSeries", ".anomalyScores", ".distributions")):
             self.series(where, a, b)
         elif where.endswith(".values") and len(a) == len(b) and all(isinstance(x, dict) and "timestamp" in x for x in a + b):
-            at = lambda point: point["timestamp"]
+
+            def at(point):
+                return point["timestamp"]
+
             for n, (x, y) in enumerate(zip(sorted(a, key=at), sorted(b, key=at))):
                 self.values(f"{where}[{n}]", x, y)
             self.allowed["points"] += 1
@@ -274,7 +280,9 @@ class Comparison:
         return pairs, only, left
 
     def series(self, where: str, a: list, b: list) -> None:
-        name = lambda s: json.dumps(sorted((label["key"]["name"], str(label["value"])) for label in s.get("labels") or []))
+        def name(s):
+            return json.dumps(sorted((label["key"]["name"], str(label["value"])) for label in s.get("labels") or []))
+
         by_a, by_b = {name(s): s for s in a}, {name(s): s for s in b}
         for labels in sorted(set(by_a) ^ set(by_b)):
             self.differ(where, f"only {'stock' if labels in by_a else 'the other'} has the series {labels}: {json.dumps(by_a.get(labels) or by_b.get(labels))[:300]}")
@@ -287,7 +295,10 @@ class Comparison:
     def rows(self, where: str, a: list, b: list) -> None:
         """Rows of a list: a log's id is each store's own, and rows of one time come in any order."""
         spans = any("span_id" in (row.get("data") or {}) and "body" not in row["data"] for row in a + b)
-        bare = lambda row: row if spans else {**row, "data": {k: v for k, v in (row.get("data") or {}).items() if k != "id"}}
+
+        def bare(row):
+            return row if spans else {**row, "data": {k: v for k, v in (row.get("data") or {}).items() if k != "id"}}
+
         for side in (a, b):
             ids = [row["data"]["id"] for row in side if isinstance((row.get("data") or {}).get("id"), str)]
             if ids and len(set(ids)) != len(ids):
@@ -315,7 +326,10 @@ class Comparison:
         _, only_a, only_b = self.matched(a, b)
         self.leftovers(where, a, b, only_a, only_b, lambda r: tuple(x for x in r if is_number(x)))
         if not only_a and not only_b:
-            numbers = lambda rows: [[x for x in row if is_number(x)] for row in rows]
+
+            def numbers(rows):
+                return [[x for x in row if is_number(x)] for row in rows]
+
             if self.same(numbers(a), numbers(b)):
                 self.allowed["ties"] += 1
             else:
@@ -385,7 +399,10 @@ def _tags(body: Any) -> Any:
     """A trace of the first page of traces: a span's attributes are two lists there, names and values, in any order."""
     if not isinstance(body, list):
         return body
-    pairs = lambda row: [*row[:7], sorted(zip(row[7], row[8])), *row[9:]]
+
+    def pairs(row):
+        return [*row[:7], sorted(zip(row[7], row[8])), *row[9:]]
+
     return [part | {"events": [pairs(row) for row in part["events"]]} if isinstance(part, dict) and part.get("events") else part for part in body]
 
 

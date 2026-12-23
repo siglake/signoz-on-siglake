@@ -147,8 +147,7 @@ func isBody(key *telemetrytypes.TelemetryFieldKey) bool {
 
 func (Source) Own(_ qbtypes.QueryInfo, field *telemetrytypes.LogicalField, op qbtypes.FilterOperator, value any) (string, bool, error) {
 	if op == qbtypes.FilterOperatorSearch {
-		cond, err := search(field.FieldContext, fmt.Sprintf("%v", value))
-		return cond, true, err
+		return search(field.FieldContext, fmt.Sprintf("%v", value)), true, nil
 	}
 	if field.IsFamily() {
 		return "", false, nil
@@ -224,7 +223,7 @@ func plainText(expression string) (string, bool) {
 
 // search looks for a text, without regard to case, in every part of a record that its scope names. The attributes'
 // names and values are looked through as one text each, a line a name or value.
-func search(context telemetrytypes.FieldContext, text string) (string, error) {
+func search(context telemetrytypes.FieldContext, text string) string {
 	pattern := sqlgen.Str("%" + sqlgen.LikeText(text) + "%")
 	var conds []string
 	column := func(sql string) { conds = append(conds, fmt.Sprintf("%s ilike %s", sql, pattern)) }
@@ -254,7 +253,7 @@ func search(context telemetrytypes.FieldContext, text string) (string, error) {
 		set(resource)
 	}
 	// A part that a row does not have is no text at all, and a search that is negated must not lose the row for it.
-	return "coalesce(" + strings.Join(conds, " or ") + ", false)", nil
+	return "coalesce(" + strings.Join(conds, " or ") + ", false)"
 }
 
 const hasTokenURL = "https://signoz.io/docs/userguide/functions-reference/#hastoken-function"
