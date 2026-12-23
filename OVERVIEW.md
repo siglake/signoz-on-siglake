@@ -286,7 +286,7 @@ none.
 
 | gap | today | cause | where it closes |
 |---|---|---|---|
-| **ClickHouse SQL** in panels, dashboard variables and alert rules | refused; an alert rule when it is made | there is no ClickHouse | the fork, see below |
+| **ClickHouse SQL** in panels, dashboard variables and alert rules. SigNoz's form for an alert on exceptions starts from such a query | refused; an alert rule when it is made | there is no ClickHouse | the fork, see below |
 | **Conditions on a path into a log body that is JSON** | refused | Siglake has no such condition | Siglake, on its list, one of its larger items; then the fork |
 | **How long rows are kept** | not shown and not set by SigNoz's settings page; `siglake retention` does both | Siglake's reader does not say it over HTTP | showing it: Siglake, on its list, then the fork. Setting it over HTTP: not planned |
 | Metrics are slower than on stock | 1.3 to 3.1 times, up to 6.6 with eight at a time | labels are read at every point | Siglake: a number for each series, planned with its metrics query language; no release is set |
@@ -303,8 +303,15 @@ none.
 | Telemetry that is in ClickHouse already | stays there | there is no tool that moves it | not planned |
 | More than one machine | not tried | | the plan below |
 
-**ClickHouse SQL.** Refused today, with an error that says so. A translator into Siglake's SQL for the common part of such
-queries is being assessed. Nothing of it is built.
+**ClickHouse SQL.** Refused today. What a translator into Siglake's SQL would take was looked at, and nothing of it is built. Of 169
+queries from SigNoz's dashboards repository, its built-in dashboards, its docs and its guides, 82 list the values of a
+metric's labels, most of them for dashboard variables; 25 read one table of logs, spans, exceptions or samples; 25 join
+samples with their series; and 37 use what has no faithful counterpart here, such as tables that SigNoz has replaced,
+columns of a JSON body, or functions over arrays. The parser that SigNoz checks such SQL with read all 169. A translator
+would take the parsed query, know every table, column and function by a list, refuse the rest by name, and write new SQL.
+The work is in what would differ without an error: `5/2` is 2.5 in ClickHouse and 2 in Siglake, the sum of no rows is 0 and
+null, a key that a row lacks is an empty text and null. The first group would take one engineer about two weeks and is all
+that 47 of the 58 public dashboards with such SQL need. The first three groups would take seven to nine weeks.
 
 ## The plan
 
@@ -315,11 +322,12 @@ In order. Small is a day or two for one engineer, medium one to three weeks, lar
 | 1 | Siglake 1.0.2, when it is released: build on it, run every suite and every timing again, and replace the figures on this page | small |
 | 2 | Follow SigNoz's releases. From v0.156.0 to v0.157.0 it took one conflict (`go.mod`), four changed interfaces and about 140 lines | small, each time |
 | 3 | A deployment on several machines, tables in an object store, under load for days | medium |
-| 4 | Conditions on JSON bodies, once Siglake has them. They are most of the questions about telemetry itself that the tests see refused | medium |
-| 5 | Showing how long rows are kept, once Siglake's reader says it | small |
-| 6 | Menus from Siglake's own list of attribute names, once it has one, in place of the fork's | small |
-| 7 | ClickHouse SQL, the part of it that can be translated faithfully | being assessed |
+| 4 | ClickHouse SQL that lists the values of a metric's labels, for dashboard variables, and the query that an alert on exceptions starts from | medium |
+| 5 | Conditions on JSON bodies, once Siglake has them. They are most of the questions about telemetry itself that the tests see refused | medium |
+| 6 | Showing how long rows are kept, once Siglake's reader says it | small |
+| 7 | Menus from Siglake's own list of attribute names, once it has one, in place of the fork's | small |
 | 8 | Metrics by a number for each series, once Siglake has it | medium |
+| 9 | More of ClickHouse SQL, if it is asked for | large |
 
 ## Build and run
 
