@@ -14,6 +14,8 @@ import (
 	"github.com/SigNoz/signoz/pkg/clickhousesql"
 	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/querybuilder"
+	"github.com/SigNoz/signoz/pkg/siglake/chsql"
+	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/telemetrystore"
 	"github.com/SigNoz/signoz/pkg/types/ctxtypes"
 	"github.com/SigNoz/signoz/pkg/types/instrumentationtypes"
@@ -115,12 +117,13 @@ func (q *chSQLQuery) render(ctx context.Context) (string, error) {
 		if err := clickhousesql.ErrIfStatementIsNotValid(rendered); err != nil {
 			return "", err
 		}
-
-		return rendered, nil
+	} else {
+		clickhousesql.LogIfStatementIsNotValid(ctx, q.logger, rendered)
 	}
 
-	clickhousesql.LogIfStatementIsNotValid(ctx, q.logger, rendered)
-
+	if asks, ok := siglakestore.Of(q.telemetryStore); ok {
+		return chsql.Translate(asks, rendered, since(asks, querybuilder.ToNanoSecs(q.fromMS)))
+	}
 	return rendered, nil
 }
 

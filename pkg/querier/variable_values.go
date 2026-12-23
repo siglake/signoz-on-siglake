@@ -12,6 +12,7 @@ import (
 	"github.com/SigNoz/signoz/pkg/clickhousesql"
 	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/flagger"
+	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/types/featuretypes"
 	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
 	"github.com/SigNoz/signoz/pkg/valuer"
@@ -30,7 +31,13 @@ func (q *querier) QueryVariableValues(ctx context.Context, orgID valuer.UUID, re
 	} else {
 		clickhousesql.LogIfStatementIsNotValid(ctx, q.logger, query)
 	}
+	if asks, ok := siglakestore.Of(q.telemetryStore); ok {
+		return q.variableValuesInSiglake(ctx, asks, query, req.Variables)
+	}
+	return q.variableValues(ctx, query)
+}
 
+func (q *querier) variableValues(ctx context.Context, query string) (*qbtypes.VariableValuesResponse, error) {
 	rows, err := q.telemetryStore.ClickhouseDB().Query(ctx, query)
 	if err != nil {
 		return nil, err

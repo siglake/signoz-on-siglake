@@ -3,11 +3,62 @@ package querier
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"math"
 	"time"
 
 	"github.com/SigNoz/signoz/pkg/errors"
+	"github.com/SigNoz/signoz/pkg/siglake/chsql"
 	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
+	"github.com/SigNoz/signoz/pkg/telemetrystore"
+	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
 )
+
+// since is when the labels of series are looked for from where the question does not say: as far back as the names of the
+// fork's other menus are, or at the beginning of what is looked at, in nanoseconds, where that is earlier. It is the start of
+// an hour, so that a question asked again a moment later has the same words.
+func since(asks siglakestore.Store, start uint64) time.Time {
+	back := asks.Keeping().Lookback
+	if back <= 0 {
+		return time.Time{}
+	}
+	at := time.Now().Add(-back)
+	if begins := time.Unix(0, int64(start)); start > 0 && begins.Before(at) {
+		at = begins
+	}
+	return at.Truncate(time.Hour)
+}
+
+// variableValuesInSiglake gives an answer again for as long as the names of the other menus are kept, unless it was
+// nothing.
+func (q *querier) variableValuesInSiglake(ctx context.Context, asks siglakestore.Store, statement string, variables map[string]any) (*qbtypes.VariableValuesResponse, error) {
+	// The page of a dashboard sends its range among the variables.
+	start, _ := variables["start_timestamp_ms"].(float64)
+	from := since(asks, uint64(math.Max(start, 0)*1e6))
+	kept := asks.Shared("values of variables", func() any {
+		return &siglakestore.Told[*qbtypes.VariableValuesResponse]{Keeping: asks.Keeping()}
+	}).(*siglakestore.Told[*qbtypes.VariableValuesResponse])
+	return kept.Of(fmt.Sprintf("%d %s", from.Unix(), statement), func() (*qbtypes.VariableValuesResponse, bool, error) {
+		query, err := chsql.Translate(asks, statement, from)
+		if err != nil {
+			return nil, false, err
+		}
+		answer, err := q.variableValues(ctx, query)
+		return answer, err == nil && len(answer.VariableValues) > 0, err
+	})
+}
+
+// AnswerableInSiglake refuses a statement in ClickHouse's SQL that would be refused each time it is asked, when the
+// telemetry is in Siglake. It is looked at as if it were asked now, about the last five minutes.
+func AnswerableInSiglake(ctx context.Context, telemetryStore telemetrystore.TelemetryStore, query qbtypes.ClickHouseQuery) error {
+	if _, ok := siglakestore.Of(telemetryStore); !ok {
+		return nil
+	}
+	now := uint64(time.Now().UnixMilli())
+	of := qbtypes.TimeRange{From: now - uint64((5 * time.Minute).Milliseconds()), To: now}
+	_, err := newchSQLQuery(slog.New(slog.DiscardHandler), telemetryStore, query, nil, of, qbtypes.RequestTypeTimeSeries, nil, false).Statement(ctx)
+	return err
+}
 
 // collectInSiglake is Collect over Siglake's tables. Of metrics it counts the points as they were sent, where SigNoz's
 // tables have a histogram's as many.
