@@ -1,0 +1,21 @@
+# The settings that stock was timed with. A full queue makes the sender wait: by default it throws records away, which a
+# load at full speed fills it to. 512 writes of logs at once were the fastest of what was tried.
+receivers:
+  otlp:
+    protocols:
+      grpc: {endpoint: 0.0.0.0:4317, max_recv_msg_size_mib: 64}
+      http: {endpoint: 0.0.0.0:4318, max_request_body_size: 67108864}
+processors:
+  batch: {send_batch_size: 10000, send_batch_max_size: 20000, timeout: 1s}
+exporters:
+  clickhousetraces: {datasource: "${env:DSN}/signoz_traces", use_new_schema: true, timeout: 60s, sending_queue: {num_consumers: 16, queue_size: 64, block_on_overflow: true}}
+  signozclickhousemetrics: {dsn: "${env:DSN}/signoz_metrics", timeout: 60s, sending_queue: {num_consumers: 16, queue_size: 64, block_on_overflow: true}}
+  clickhouselogsexporter: {dsn: "${env:DSN}/signoz_logs", timeout: 60s, use_new_schema: true, log_level_concurrency: 512, sending_queue: {num_consumers: 16, queue_size: 64, block_on_overflow: true}}
+  metadataexporter: {dsn: "${env:DSN}/signoz_metadata", enabled: true, timeout: 45s, cache: {provider: in_memory}, sending_queue: {num_consumers: 4, queue_size: 50}}
+extensions: {health_check: {endpoint: 0.0.0.0:13133}}
+service:
+  extensions: [health_check]
+  pipelines:
+    traces: {receivers: [otlp], processors: [batch], exporters: [clickhousetraces, metadataexporter]}
+    metrics: {receivers: [otlp], processors: [batch], exporters: [signozclickhousemetrics, metadataexporter]}
+    logs: {receivers: [otlp], processors: [batch], exporters: [clickhouselogsexporter, metadataexporter]}

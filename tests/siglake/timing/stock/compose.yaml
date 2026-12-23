@@ -1,0 +1,83 @@
+# Stock SigNoz v0.157.0 on ClickHouse 25.12.5, as this fork was timed against it: the settings of ClickHouse's official
+# image, the cluster settings of SigNoz's integration tests, the tables that SigNoz's migrations make, SigNoz's defaults.
+# The collector's settings are changed, see collector.yaml. The password is that of SigNoz's tests, on this machine only.
+#   docker compose -f tests/siglake/timing/stock/compose.yaml up --detach     SigNoz at :8081, OTLP at :5317 and :5318
+name: signoz-stock
+
+x-dsn: &dsn tcp://signoz:password@clickhouse:9000
+
+services:
+  keeper:
+    image: clickhouse/clickhouse-keeper:25.12.5
+    volumes: ["./keeper.xml:/etc/clickhouse-keeper/keeper_config.xml:ro", "keeper:/var/lib/clickhouse"]
+
+  # SigNoz's own function for the percentiles of a histogram, from its release page, as its tests fetch it.
+  function:
+    image: clickhouse/clickhouse-server:25.12.5
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        at=/var/lib/clickhouse/user_scripts; mkdir -p $$at; cd $$at; [[ -x histogramQuantile ]] && exit
+        case $$(uname -m) in aarch64) arch=arm64 ;; *) arch=amd64 ;; esac
+        wget -qO- https://github.com/SigNoz/signoz/releases/download/histogram-quantile%2Fv0.0.1/histogram-quantile_linux_$$arch.tar.gz | tar -xz
+        mv histogram-quantile histogramQuantile; chmod +x histogramQuantile
+    volumes: ["clickhouse:/var/lib/clickhouse"]
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.12.5
+    environment: {CLICKHOUSE_USER: signoz, CLICKHOUSE_PASSWORD: password}
+    ulimits: {nofile: 262144}
+    volumes:
+      - ./cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro
+      - ./custom-function.xml:/etc/clickhouse-server/custom-function.xml:ro
+      - clickhouse:/var/lib/clickhouse
+    ports: ["127.0.0.1:9123:8123"]
+    depends_on:
+      keeper: {condition: service_started}
+      function: {condition: service_completed_successfully}
+    # Up when every table that there is can be written to: after a start they come one by one.
+    healthcheck:
+      test: ["CMD-SHELL", "[ \"$$(clickhouse-client -u signoz --password password -q \"select countIf(is_readonly) from system.replicas\")\" = 0 ] && clickhouse-client -u signoz --password password -q \"select 1 from system.zookeeper where path = '/' format Null\""]
+      interval: 1s
+      retries: 240
+
+  migrations:
+    image: signoz/signoz-otel-collector:v0.144.17
+    environment:
+      SIGNOZ_OTEL_COLLECTOR_CLICKHOUSE_DSN: *dsn
+      SIGNOZ_OTEL_COLLECTOR_CLICKHOUSE_CLUSTER: cluster
+      SIGNOZ_OTEL_COLLECTOR_CLICKHOUSE_REPLICATION: "true"
+      SIGNOZ_OTEL_COLLECTOR_TIMEOUT: 10m
+    entrypoint: ["/bin/sh", "-c", "/signoz-otel-collector migrate bootstrap && /signoz-otel-collector migrate sync up && /signoz-otel-collector migrate async up"]
+    depends_on:
+      clickhouse: {condition: service_healthy}
+
+  collector:
+    image: signoz/signoz-otel-collector:v0.144.17
+    environment: {DSN: *dsn}
+    entrypoint: ["/bin/sh", "-c", "/signoz-otel-collector --config=/etc/collector.yaml"]
+    volumes: ["./collector.yaml:/etc/collector.yaml:ro"]
+    ports: ["127.0.0.1:5317:4317", "127.0.0.1:5318:4318"]
+    depends_on:
+      migrations: {condition: service_completed_successfully}
+
+  signoz:
+    image: signoz/signoz-community:v0.157.0
+    environment:
+      SIGNOZ_SQLSTORE_PROVIDER: sqlite
+      SIGNOZ_SQLSTORE_SQLITE_PATH: /state/signoz.db
+      SIGNOZ_SQLSTORE_SQLITE_MODE: wal
+      SIGNOZ_TOKENIZER_JWT_SECRET: a secret for a trial
+      SIGNOZ_STATSREPORTER_ENABLED: "false"
+      SIGNOZ_TELEMETRYSTORE_PROVIDER: clickhouse
+      SIGNOZ_TELEMETRYSTORE_CLICKHOUSE_DSN: *dsn
+      SIGNOZ_TELEMETRYSTORE_CLICKHOUSE_CLUSTER: cluster
+    volumes: ["signoz:/state"]
+    ports: ["127.0.0.1:8081:8080"]
+    depends_on:
+      migrations: {condition: service_completed_successfully}
+
+volumes:
+  keeper:
+  clickhouse:
+  signoz:

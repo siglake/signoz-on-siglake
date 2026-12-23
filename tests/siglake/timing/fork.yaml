@@ -1,0 +1,4 @@
+# Beside deploy/siglake/compose.yaml for the timings: Siglake's reader on this machine's own address, where load.sh counts.
+services:
+  query:
+    ports: ["127.0.0.1:7280:7280"]

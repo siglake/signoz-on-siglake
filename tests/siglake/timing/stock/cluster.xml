@@ -1,0 +1,10 @@
+<clickhouse>
+<macros><shard>01</shard><replica>01</replica></macros>
+<zookeeper><node><host>keeper</host><port>9181</port></node></zookeeper>
+<remote_servers><cluster><shard><replica><host>127.0.0.1</host><port>9000</port></replica></shard></cluster></remote_servers>
+<distributed_ddl><path>/clickhouse/task_queue/ddl</path><profile>default</profile></distributed_ddl>
+<storage_configuration><disks><default><keep_free_space_bytes>1024</keep_free_space_bytes></default></disks>
+<policies><tiered><volumes><default><disk>default</disk></default></volumes></tiered></policies></storage_configuration>
+<user_defined_executable_functions_config>*function.xml</user_defined_executable_functions_config>
+<user_scripts_path>/var/lib/clickhouse/user_scripts/</user_scripts_path>
+</clickhouse>

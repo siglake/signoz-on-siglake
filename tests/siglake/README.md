@@ -10,13 +10,17 @@ together. The second is this fork on Siglake, or stock SigNoz again, which shows
 | `arms.py` | the second SigNoz: `siglake` or `stock-otlp` |
 | `compare.py` | when two answers are the same. What may differ (random ids, the order of ties, the last bits of a sum) is an allowance with a name, and each use of one is counted |
 | `test_compare.py` | the comparer's own tests |
+| `tally.py` | what the reports of a run came to |
 | `otlp.py` | the tests' records as OTLP |
 | `workspaces.py` | a new Siglake workspace for each test |
+| `ago.py` | a plugin beside it: the tests take it to be two days ago, or any other time, so that their records are old |
 | `routes.py` | which of the API's routes were asked |
 | `seeder.py` | the seeder of SigNoz's browser tests, sending OTLP |
 | `loadgen/` | made telemetry at size: the same flags make the same records |
+| `timing/` | the timings against stock SigNoz |
 
-The fork's own tests of pages that SigNoz's suites do not ask for are in `../integration/tests/siglakepages`.
+The fork's own tests are in `../integration/tests/siglakepages`, for pages that SigNoz's suites do not ask for, and in
+`../integration/tests/siglakenames`, for old records and those that come late.
 
 ## Running it
 
