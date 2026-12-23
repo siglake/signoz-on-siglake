@@ -272,18 +272,14 @@ func (r *reader) GetDependencyGraph(ctx context.Context, orgID valuer.UUID, para
 	start, end := uint64(first)*uint64(time.Second), uint64(last)*uint64(time.Second)
 	in := strings.Join(append(sqlgen.Between(start, end), tagged...), " and ")
 	parents := strings.Join(sqlgen.Between(start-uint64(beforeChild), end), " and ")
-	of := func(name string) string {
-		text := sqlgen.Attributes("span_attributes").Text(name).SQL
-		return fmt.Sprintf("select service_name as src, %[1]s as dest, duration_ns as d, status_code as s from %[2]s where %[3]s and span_kind <> 2 and coalesce(%[1]s, '') <> ''", text, r.spansTable(), in)
-	}
+	of := func(name string) string { return sqlgen.Attributes("span_attributes").Text(name).SQL }
 	duration := "cast(d as double)"
 	var quantiles []string
 	for _, level := range []string{"0.5", "0.75", "0.9", "0.95", "0.99"} {
 		quantiles = append(quantiles, sqlgen.Percentile(level, duration, ""))
 	}
 	asked, err := r.asks.Ask(ctx, fmt.Sprintf(`select src, dest, %[1]s, count(*), count(*) filter (where s = 2) from (
-%[2]s
-union all %[3]s
+select src, dest, d, s from (select service_name as src, unnest(make_array(%[2]s, %[3]s)) as dest, duration_ns as d, status_code as s from %[4]s where %[5]s and span_kind <> 2) where dest <> ''
 union all select p.service_name as src, c.service_name as dest, c.duration_ns as d, c.status_code as s
 from (select trace_id, parent_span_id, service_name, duration_ns, status_code from %[4]s where %[5]s and parent_span_id is not null) c
 join (select trace_id, span_id, service_name from %[4]s where %[6]s) p on c.trace_id = p.trace_id and c.parent_span_id = p.span_id where c.service_name <> p.service_name

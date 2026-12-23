@@ -91,9 +91,7 @@ func (l *List) Statement(ctx context.Context) (*qbtypes.Statement, Filter, error
 		if err != nil {
 			return nil, Filter{}, err
 		}
-		if edge != "" {
-			conds = append(conds, edge)
-		}
+		conds = append(conds, edge)
 	}
 
 	column := 0
@@ -128,10 +126,9 @@ func Several(columns ...string) string { return strings.Join(columns, "\x00") }
 // edge finds how far a list of so many records reaches by time alone, which the reader answers without reading the
 // range: ordered by time and by more it would read every row of it, and with all of a record's columns it would read
 // them of many more records than it gives. The list is then asked for within that reach, and records of one nanosecond
-// stay in the order of what is after the time. Empty when the range has no more records than
-// the list.
+// stay in the order of what is after the time. A range without a record is not read a second time.
 func (l *List) edge(ctx context.Context, conds []string, direction qbtypes.OrderDirection) (string, error) {
-	asked, err := l.Asker.Ask(ctx, fmt.Sprintf("select timestamp_ns from %s%s order by timestamp_ns %s limit 1 offset %d", l.From, where(conds), direction.StringValue(), l.Limit+max(l.Offset, 0)-1))
+	asked, err := l.Asker.Ask(ctx, fmt.Sprintf("select timestamp_ns from %s%s order by timestamp_ns %s limit %d", l.From, where(conds), direction.StringValue(), l.Limit+max(l.Offset, 0)))
 	if err != nil {
 		return "", err
 	}
@@ -144,8 +141,11 @@ func (l *List) edge(ctx context.Context, conds []string, direction qbtypes.Order
 		}
 		found = true
 	}
-	if err := asked.Err(); err != nil || !found {
+	if err := asked.Err(); err != nil {
 		return "", err
+	}
+	if !found {
+		return "false", nil
 	}
 	if direction == qbtypes.OrderDirectionAsc {
 		return fmt.Sprintf("timestamp_ns <= %d", ns), nil
