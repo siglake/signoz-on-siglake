@@ -17,6 +17,7 @@ In short, from the runs told below:
 - It is slower on metrics (up to 3.1 times stock's time), on the service map (3.0 times) and on the list of exceptions
   (4.8 times). With eight questions at a time the service map takes 14 times stock's time and the exceptions 17 times.
 - A new record shows after about 3 seconds, on stock after 1.
+- One gap is known that gives wrong answers, about attributes that only older records have. "Known gaps" says when.
 - Every figure on this page is of one machine and of made telemetry. The fork has not been run on several machines, and
   nobody has run it in production.
 
@@ -44,7 +45,8 @@ in SigNoz.
   database.
 - **What cannot be answered is refused.** The API says 501 with the code `siglake_unsupported` and a sentence that gives
   the reason. It does not answer such a question with nothing or with something near it. A question that fails in Siglake
-  gives an error too.
+  gives an error too. One case is known in which this does not hold: names that only older records have, see "Known
+  gaps".
 - **Of SigNoz's files 27 are changed**, by 220 lines added and 23 removed, besides a paragraph at the top of
   `README.md`. The rest is new: about 13,700 lines under `pkg/`, 600 of them tests, and 3,100 of tests and comparison
   under `tests/`. Nothing under `ee/`, `cmd/enterprise/` or `frontend/` is changed. The fork builds SigNoz's community
@@ -110,10 +112,11 @@ fork's tables take about twice their size.
 ### Asking
 
 33 questions that SigNoz's pages ask, through its HTTP API, over the telemetry above. Milliseconds, the median. **Warm**
-means that nothing was restarted or emptied before: each question was asked 20 times one after another, and then 80 times
-with eight at a time ("8" in the table), each time about another service, user, trace or stretch of time, the same ones on
-both. Both gave answers of the same size to every question. In the columns "S3" the fork's tables were in Amazon S3 in the
-machine's region; stock was not run with its tables there.
+means that nothing was restarted or emptied before: each question was asked 20 times one after another, and then 80
+times with eight at a time ("8" in the table), each time about another service, user, trace or stretch of time, the same
+ones on both. In these runs both gave answers of the same size to every question. The youngest records were less than a
+day old then, and without that the fork's answers would have been wrong in part ("Known gaps"). In the columns "S3" the
+fork's tables were in Amazon S3 in the machine's region; stock was not run with its tables there.
 
 | question | stock | fork | fork / stock | stock, 8 | fork, 8 | fork / stock, 8 | fork on S3 | fork on S3, 8 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
@@ -234,9 +237,10 @@ a port was taken.
 | refused by the fork, with the typed error | 237 | 31 | 268 |
 | different | 32 | 14 | 46 |
 
-59 more calls are of tests that write rows which no OTLP sender could have caused, and are left out. To see what the
-comparison itself gets wrong, stock was compared with a second stock in the same way, on v0.156.0: 3,747 of 3,748 answers
-were equal.
+59 more calls are of tests that write rows which no OTLP sender could have caused, and are left out. The comparison
+could not show the gap about names that only older records have ("Known gaps"): in it the fork was told to read all
+names again for every question. To see what the comparison itself gets wrong, stock was compared with a second stock in
+the same way, on v0.156.0: 3,747 of 3,748 answers were equal.
 
 **Refused**, in both kinds of tests together:
 
@@ -312,6 +316,7 @@ none.
 
 | gap | today | cause | where it closes |
 |---|---|---|---|
+| **Names that only older records have** | wrong answers to some questions about a time more than 24 hours before the server's start, see below | the fork learns the names of attributes from the last 24 hours when it starts, and then from what is sent | the fork, being fixed |
 | **ClickHouse SQL** in panels, dashboard variables and alert rules. SigNoz's form for an alert on exceptions starts from such a query | refused; an alert rule when it is made | there is no ClickHouse | the fork, see below |
 | **Conditions on a path into a log body that is JSON** | refused | Siglake has no such condition | Siglake, on its list, one of its larger items; then the fork |
 | **How long rows are kept** | not shown and not set by SigNoz's settings page; `siglake retention` does both | Siglake's reader does not say it over HTTP | showing it: Siglake, on its list, then the fork. Setting it over HTTP: not planned |
@@ -328,6 +333,17 @@ none.
 | A name that no record has is not looked for inside JSON bodies | the answer carries a warning | as for conditions on a JSON body | with it |
 | Telemetry that is in ClickHouse already | stays there | there is no tool that moves it | not planned |
 | More than one machine | not tried | | the plan below |
+
+**Names that only older records have.** When its server starts, the fork learns the names of attributes from the records
+of the last 24 hours (`keys_lookback`), and after that from what is sent. A question about an older time, of a name that
+nothing has sent since, is answered as if no record had that name. Rows are missing where there are some, or rows come
+that should have been left out. Over logs older than that, stock gave the newest 100 of one `cloud.region` and the fork
+none; of logs without a `cloud.region` stock gave none, as all have one, and the fork gave 100. Such an answer carries
+the warning "key `cloud.region` not found in metadata". The menu of names, the list of metrics and the operations in the
+list of services lack such names, and carry no warning. `keys_lookback` 0 has the server learn all names when it starts,
+and with it the ten questions that this was tried with gave as many rows and names as on stock. It does not help with
+old records that arrive while the server runs, more than about ten minutes after their own time. Names that only they
+have are not learned until the server is started again.
 
 **ClickHouse SQL.** Refused today. What a translator into Siglake's SQL would take was looked at, and nothing of it is
 built. Of 169 queries from SigNoz's dashboards repository, its built-in dashboards, its docs and its guides, 82 list the
@@ -346,15 +362,16 @@ In order. Small is a day or two for one engineer, medium one to three weeks, lar
 
 | | what | size |
 |--:|---|---|
-| 1 | Siglake 1.0.2, when it is released: build on it, run every suite and every timing again, and replace the figures on this page | small |
-| 2 | Follow SigNoz's releases. From v0.156.0 to v0.157.0 it took one conflict (`go.mod`), four changed interfaces and about 140 lines | small, each time |
-| 3 | A deployment on several machines, tables in an object store, under load for days | medium |
-| 4 | ClickHouse SQL that lists the values of a metric's labels, for dashboard variables, and the query that an alert on exceptions starts from | medium |
-| 5 | Conditions on JSON bodies, once Siglake has them. They are most of the questions about telemetry itself that the tests see refused | medium |
-| 6 | Showing how long rows are kept, once Siglake's reader says it | small |
-| 7 | Menus from Siglake's own list of attribute names, once it has one, in place of the fork's | small |
-| 8 | Metrics by a number for each series, once Siglake has it | medium |
-| 9 | More of ClickHouse SQL, if it is asked for | large |
+| 1 | The names that only older records have ("Known gaps"). Being fixed. Then the comparison with stock over records that are days old | small |
+| 2 | Siglake 1.0.2, when it is released: build on it, run every suite and every timing again, and replace the figures on this page | small |
+| 3 | Follow SigNoz's releases. From v0.156.0 to v0.157.0 it took one conflict (`go.mod`), four changed interfaces and about 140 lines | small, each time |
+| 4 | A deployment on several machines, tables in an object store, under load for days | medium |
+| 5 | ClickHouse SQL that lists the values of a metric's labels, for dashboard variables, and the query that an alert on exceptions starts from | medium |
+| 6 | Conditions on JSON bodies, once Siglake has them. They are most of the questions about telemetry itself that the tests see refused | medium |
+| 7 | Showing how long rows are kept, once Siglake's reader says it | small |
+| 8 | Menus from Siglake's own list of attribute names, once it has one, in place of the fork's | small |
+| 9 | Metrics by a number for each series, once Siglake has it | medium |
+| 10 | More of ClickHouse SQL, if it is asked for | large |
 
 ## Build and run
 
@@ -384,7 +401,7 @@ The settings, as environment variables of SigNoz's server or as keys of its conf
 | `SIGNOZ_TELEMETRYSTORE_SIGLAKE_WORKSPACE` | `default` | the workspace whose tables are shown |
 | `SIGNOZ_TELEMETRYSTORE_SIGLAKE_TOKEN` | | a token of the reader's, where it has tokens |
 | `SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__TTL` | `1m` | how long names that were found are kept |
-| `SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__LOOKBACK` | `24h` | how far back names are read at the start |
+| `SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__LOOKBACK` | `24h` | how far back names are read at the start, 0 for all of it. See "Known gaps" |
 
 The compose file is for a trial on one machine. For more than that, Siglake's
 [docs/running.md](https://github.com/siglake/siglake/blob/main/docs/running.md) says how its roles are run apart, with an
