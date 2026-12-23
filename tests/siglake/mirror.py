@@ -9,6 +9,8 @@ MIRROR_FEED     `fixtures` (the default): the first ClickHouse is filled by the 
 MIRROR_REPORT   where the comparisons are written, a JSON line each
 MIRROR_LOOKBACK how far back the fork looks for names (`keys_lookback`): 0, for no end, where it is not given, since the
                 tests write old records
+MIRROR_TTL      how long the fork keeps what names it found (`keys_ttl`): not at all where it is not given, since each test
+                has records of its own and asks for them at once
 MIRROR_ANSWER   `other` gives the test the second SigNoz's answer, so that the test's own assertions judge it
 
 The first SigNoz is a released image (`arms.STOCK_IMAGE`): the fixture's building of one is passed
