@@ -1,0 +1,85 @@
+# This fork, SigNoz's own collector and Siglake on one machine, to try them: Siglake's tables on a local volume, its
+# catalog in Postgres, SigNoz's users, dashboards and rules in SQLite. From the root of the checkout:
+#
+#   docker build -f deploy/siglake/Dockerfile -t signoz-on-siglake:v0.157.0 .
+#   docker compose -f deploy/siglake/compose.yaml up --detach
+#
+# SigNoz is then at http://localhost:8080 and takes OTLP at 4317 (gRPC) and 4318 (HTTP). The passwords are for a trial on
+# one machine, which is why only its own address is listened on.
+# SIGLAKE_IMAGE is the image of Siglake. OVERVIEW.md says which one this was run with, and how to build it.
+name: signoz-on-siglake
+
+x-siglake: &siglake
+  image: ${SIGLAKE_IMAGE:-siglake:dev}
+  environment:
+    SIGLAKE_CATALOG: postgres://siglake:siglake@catalog/siglake
+  volumes: ["siglake:/var/lib/siglake"]
+  depends_on:
+    tables: {condition: service_completed_successfully}
+  restart: unless-stopped
+
+services:
+  catalog:
+    image: postgres:17
+    environment: {POSTGRES_USER: siglake, POSTGRES_PASSWORD: siglake, POSTGRES_DB: siglake}
+    volumes: ["catalog:/var/lib/postgresql/data"]
+    healthcheck: {test: "pg_isready -U siglake", interval: 1s, retries: 60}
+    restart: unless-stopped
+
+  # The three tables, once. Those of logs and spans are made first, with a record's own attributes in the index, which is
+  # not Siglake's default and which most filters of SigNoz's explorers are answered from. create-workspace adds what is missing.
+  tables:
+    <<: *siglake
+    depends_on:
+      catalog: {condition: service_healthy}
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        root=file:///var/lib/siglake/tables
+        index=time-buckets,group-counts,seg3,positions,fields,minutes,keys,attributes,any-script
+        siglake catalog where signoz.logs || siglake create-table signoz.logs --tables-root $$root --index $$index
+        siglake catalog where signoz.traces || siglake create-table signoz.traces --shape traces --tables-root $$root --index $$index
+        siglake create-workspace signoz --tables-root $$root
+
+  # A second for each: Siglake's defaults are five and five, and a record would show so much later.
+  ingest:
+    <<: *siglake
+    command: >-
+      ingest --sink null --tables-root file:///var/lib/siglake/tables --compactor --wal-dir /var/lib/siglake/wal
+      --scratch-dir /var/lib/siglake/scratch-ingest --max-batch-age-secs 1 --commit-interval-secs 1
+
+  compact:
+    <<: *siglake
+    command: compact --namespace signoz --scratch-dir /var/lib/siglake/scratch-compact
+
+  query:
+    <<: *siglake
+    command: query --listen 0.0.0.0:7280
+
+  collector:
+    image: signoz/signoz-otel-collector:v0.144.17
+    entrypoint: ["/bin/sh", "-c", "/signoz-otel-collector --config=/etc/collector.yaml"]
+    environment: {SIGLAKE_INGEST: "http://ingest:4318", SIGLAKE_WORKSPACE: signoz}
+    volumes: ["./otel-collector-config.yaml:/etc/collector.yaml:ro"]
+    ports: ["127.0.0.1:4317:4317", "127.0.0.1:4318:4318"]
+    restart: unless-stopped
+
+  signoz:
+    image: signoz-on-siglake:v0.157.0
+    environment:
+      SIGNOZ_TELEMETRYSTORE_PROVIDER: siglake
+      SIGNOZ_TELEMETRYSTORE_SIGLAKE_ENDPOINT: http://query:7280
+      SIGNOZ_TELEMETRYSTORE_SIGLAKE_WORKSPACE: signoz
+      SIGNOZ_SQLSTORE_PROVIDER: sqlite
+      SIGNOZ_SQLSTORE_SQLITE_PATH: /var/lib/signoz/signoz.db
+      SIGNOZ_TOKENIZER_JWT_SECRET: ${JWT_SECRET:-a secret for a trial}
+    volumes: ["signoz:/var/lib/signoz"]
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: [query]
+    restart: unless-stopped
+
+volumes:
+  catalog:
+  siglake:
+  signoz:
