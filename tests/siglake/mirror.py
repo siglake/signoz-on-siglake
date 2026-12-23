@@ -7,6 +7,8 @@ MIRROR_ARM      which second SigNoz: see `arms`. Without it the plugin does noth
 MIRROR_FEED     `fixtures` (the default): the first ClickHouse is filled by the fixtures' own inserts. `otlp`: by SigNoz's
                 collector, from the same OTLP the second is sent, so that both hold what a sender said and nothing else
 MIRROR_REPORT   where the comparisons are written, a JSON line each
+MIRROR_LOOKBACK how far back the fork looks for names (`keys_lookback`): 0, for no end, where it is not given, since the
+                tests write old records
 MIRROR_ANSWER   `other` gives the test the second SigNoz's answer, so that the test's own assertions judge it
 
 The first SigNoz is a released image (`arms.STOCK_IMAGE`): the fixture's building of one is passed

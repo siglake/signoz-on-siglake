@@ -326,7 +326,7 @@ class Siglake(Arm):
             "SIGNOZ_TELEMETRYSTORE_SIGLAKE_ENDPOINT": f"http://{ACROSS}:{self.door.port}",
             "SIGNOZ_TELEMETRYSTORE_SIGLAKE_WORKSPACE": workspaces.STANDS_FOR,
             "SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__TTL": "1ns",
-            "SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__LOOKBACK": "0",
+            "SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__LOOKBACK": os.environ.get("MIRROR_LOOKBACK", "0"),
         }
 
     def otlp(self) -> str:

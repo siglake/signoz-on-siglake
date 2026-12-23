@@ -14,7 +14,7 @@ from wiremock.resources.mappings import HttpMethods, Mapping, MappingRequest, Ma
 
 from fixtures.logs import Logs
 from fixtures.metrics import Metrics
-from fixtures.traces import TraceIdGenerator, Traces, TracesKind, TracesStatusCode
+from fixtures.traces import TraceIdGenerator, Traces, TracesEvent, TracesKind, TracesStatusCode
 
 SERVICE = [{"name": "service.name", "fieldContext": "resource", "fieldDataType": "string"}]
 
@@ -22,6 +22,24 @@ SERVICE = [{"name": "service.name", "fieldContext": "resource", "fieldDataType":
 def builder(signal: str, given: str, kind: str = "builder_query", name: str = "A", by: list | None = None, **aggregation: str) -> dict:
     return {"type": kind, "spec": {"name": name, "signal": signal, "filter": {"expression": given}, "groupBy": SERVICE if by is None else by, "aggregations": [aggregation]}}
 
+
+# What SigNoz's form for an alert on exceptions begins with.
+EXCEPTIONS = """SELECT
+	count() as value,
+	toStartOfInterval(timestamp, toIntervalMinute(1)) AS interval,
+	serviceName
+FROM signoz_traces.distributed_signoz_error_index_v2
+WHERE exceptionType !='OSError'
+AND timestamp BETWEEN {{.start_datetime}} AND {{.end_datetime}}
+GROUP BY serviceName, interval;
+
+-- available variables:
+-- 	{{.start_datetime}}
+-- 	{{.end_datetime}}
+
+-- required column alias:
+-- 	value
+-- 	interval"""
 
 # The kind, SigNoz's name for it, the target that must be passed, and the questions, of which the last is looked at.
 RULES = {
@@ -35,7 +53,9 @@ RULES = {
         [builder("logs", "severity_text = 'ERROR'", expression="count()"), builder("logs", "", name="B", expression="count()"), {"type": "builder_formula", "spec": {"name": "F1", "expression": "A / B"}}],
     ),
     "promql": ("METRIC_BASED_ALERT", 40, [{"type": "promql", "spec": {"name": "A", "query": 'max by ("service.name") (max_over_time({"queue.depth"}[1m]))'}}]),
+    "exceptions": ("EXCEPTIONS_BASED_ALERT", 2, [{"type": "clickhouse_sql", "spec": {"name": "A", "query": EXCEPTIONS}}]),
 }
+LANGUAGES = {"promql": "promql", "exceptions": "clickhouse_sql"}
 
 
 def rule(kind: str, channel: str, absent: bool = False) -> dict:
@@ -46,7 +66,7 @@ def rule(kind: str, channel: str, absent: bool = False) -> dict:
         "alert": f"{kind}{' absent' if absent else ''} {channel[:8]}", "alertType": alert, "ruleType": "promql_rule" if kind == "promql" else "threshold_rule", "schemaVersion": "v2alpha1",
         "condition": {
             "thresholds": {"kind": "basic", "spec": [{"name": "critical", "target": 10**12 if absent else target, "matchType": "at_least_once", "op": "above", "channels": [channel]}]},
-            "compositeQuery": {"queryType": "promql" if kind == "promql" else "builder", "panelType": "graph", "queries": queries},
+            "compositeQuery": {"queryType": LANGUAGES.get(kind, "builder"), "panelType": "graph", "queries": queries},
             "selectedQueryName": queries[-1]["spec"]["name"], **({"alertOnAbsent": True, "absentFor": 1} if absent else {}),
         },
         "evaluation": {"kind": "rolling", "spec": {"evalWindow": "2m0s", "frequency": "15s"}}, "labels": {}, "annotations": {"description": "at {{$value}}", "summary": "over {{$threshold}}"},
@@ -83,7 +103,8 @@ def test_each_kind_fires_and_clears(ask: Callable, channel: str, notification_ch
     insert_logs([Logs(timestamp=second(n), resources=shop, severity_text="ERROR" if n % 4 else "INFO", body=f"card refused {n}" if n % 2 else "paid") for n in range(20)])
     span = lambda n, **more: Traces(timestamp=second(n), duration=timedelta(milliseconds=100 * n), trace_id=TraceIdGenerator.trace_id(), span_id=TraceIdGenerator.span_id(), parent_span_id="", status_code=TracesStatusCode.STATUS_CODE_OK, resources=shop, **more)
     talks = {"gen_ai.request.model": "m", "gen_ai.operation.name": "chat", "gen_ai.usage.input_tokens": 700, "gen_ai.usage.output_tokens": 90}
-    insert_traces([span(n, name="POST /pay", kind=TracesKind.SPAN_KIND_SERVER) for n in range(12)] + [span(n, name="chat m", kind=TracesKind.SPAN_KIND_CLIENT, attributes=talks) for n in range(3)])
+    raised = lambda n: [TracesEvent(name="exception", timestamp=second(n), attribute_map={"exception.type": "OSError" if n % 3 == 0 else "ValueError", "exception.message": f"no {n}"})]
+    insert_traces([span(n, name="POST /pay", kind=TracesKind.SPAN_KIND_SERVER, events=raised(n)) for n in range(12)] + [span(n, name="chat m", kind=TracesKind.SPAN_KIND_CLIENT, attributes=talks) for n in range(3)])
     insert_metrics([Metrics("queue.depth", {"service.name": "till", "lane": f"l{n % 2}"}, resource_attributes=shop, timestamp=second(n), value=30 + n, type_="Gauge", is_monotonic=False, temporality="Unspecified") for n in range(20)])
 
     rules = {kind: create_alert_rule(rule(kind, channel)) for kind in RULES} | {"absent": create_alert_rule(rule("logs", channel, absent=True))}

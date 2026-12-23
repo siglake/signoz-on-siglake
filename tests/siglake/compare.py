@@ -23,7 +23,8 @@ right answers may differ; each is named, and counted by whoever keeps the report
   cut         a list of names or values shorter than there are, where the question set a limit and no order
   no trace    the id of a span that has none: ClickHouse gives a text of zero bytes, Siglake an empty one
   statement   what a preview shows of a store's own SQL and of its estimates
-  no order asked  the rows of a list for which the question asked no order stand in another
+  no order asked  the rows of a list, or the values of a dashboard's variable, for which the question asked no order stand in
+              another
   level       the spans of one level of a flame graph in another order, in stock any by the run
   one of a group  what a group of pods, nodes or hosts is said to be beside its group's own names is one member's: of those
               whose newest point is of one time each store takes another
@@ -117,6 +118,7 @@ class Comparison:
         self.grouped = {by["name"] for by in body.get("groupBy") or []} if path.startswith("/api/v2/infra_monitoring/") else set()
         # What the page of exceptions is ordered by, by name.
         self.ordered = body.get("orderParam")
+        self.unordered = path == "/api/v2/variables/query" and "order by" not in str(body.get("query")).lower()
 
     def differ(self, where: str, what: str) -> None:
         self.differences.append(f"{where}: {what}")
@@ -239,6 +241,8 @@ class Comparison:
             self.table(where, a, b)
         elif (self.path.startswith(SETS) or (self.path.startswith("/api/v1/listErrors") and self.same(*([x.get(self.ordered) for x in side] for side in (a, b))))) and self.matched(a, b)[1:] == ([], []):
             self.allowed["ties"] += 1
+        elif self.unordered and where.endswith(".variableValues") and self.matched(a, b)[1:] == ([], []):
+            self.allowed["no order asked"] += 1
         elif self.path.endswith("/flamegraph") and self.matched(a, b)[1:] == ([], []):
             self.allowed["level"] += 1
         elif len(a) != len(b):
