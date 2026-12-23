@@ -25,12 +25,11 @@ type Kept[K comparable, V any] struct {
 	// Read adds what the records since a time have, all of them when it is zero.
 	Read func(ctx context.Context, from time.Time, into map[K]V) error
 
-	mu    sync.Mutex
-	found map[K]V
-	at    time.Time
-	since time.Time
-	// reaching is set while Reach reads.
-	reaching bool
+	mu       sync.Mutex
+	found    map[K]V
+	at       time.Time
+	since    time.Time
+	reaching *reach
 }
 
 // longestReach is the time that one reading of older records may take.
@@ -83,34 +82,58 @@ func (k *Kept[K, V]) Begin() {
 	}()
 }
 
-// Reach has the older records since a time read as well, beside whoever asks: what they have is known to the questions
-// that come after. A question about last week does so once.
-func (k *Kept[K, V]) Reach(from time.Time) {
+// reach is a reading of older records that is under way.
+type reach struct {
+	from time.Time
+	done chan struct{}
+	err  error
+}
+
+// Reach has the older records since a time read as well, and waits for it: a question about last week does so once. The
+// reading goes on when who asked has gone. Where nothing is kept it does nothing.
+func (k *Kept[K, V]) Reach(ctx context.Context, from time.Time) error {
+	k.mu.Lock()
+	if k.TTL < time.Second || k.found == nil || !from.Before(k.since) {
+		k.mu.Unlock()
+		return nil
+	}
+	r := k.reaching
+	if r == nil || from.Before(r.from) {
+		r = &reach{from: from, done: make(chan struct{})}
+		k.reaching = r
+		go k.reach(r)
+	}
+	k.mu.Unlock()
+	select {
+	case <-r.done:
+		return r.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (k *Kept[K, V]) reach(r *reach) {
+	ctx, cancel := context.WithTimeout(context.Background(), longestReach)
+	defer cancel()
+	older := map[K]V{}
+	err := k.Read(ctx, r.from, older)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.TTL < time.Second || k.found == nil || k.reaching || !from.Before(k.since) {
+	defer close(r.done)
+	if k.reaching == r {
+		k.reaching = nil
+	}
+	if err != nil {
+		r.err = err
 		return
 	}
-	k.reaching = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), longestReach)
-		defer cancel()
-		older := map[K]V{}
-		err := k.Read(ctx, from, older)
-		k.mu.Lock()
-		defer k.mu.Unlock()
-		k.reaching = false
-		if err != nil {
-			return // the next question of that age asks again
-		}
-		for key, value := range k.found {
-			older[key] = value
-		}
-		k.found = older
-		if from.Before(k.since) {
-			k.since = from
-		}
-	}()
+	for key, value := range k.found {
+		older[key] = value
+	}
+	k.found = older
+	if r.from.Before(k.since) {
+		k.since = r.from
+	}
 }
 
 // Told keeps the answers of single questions by their text for as long as Kept keeps what it found.

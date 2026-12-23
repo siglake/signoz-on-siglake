@@ -34,9 +34,15 @@ func TestKeptReachesBack(t *testing.T) {
 	assert.True(t, k.Covers(now.Add(-23*time.Hour)))
 	assert.False(t, k.Covers(week))
 
-	k.Reach(now.Add(-time.Hour)) // which is covered
-	k.Reach(week)
-	require.Eventually(t, func() bool { return k.Covers(week) }, 5*time.Second, time.Millisecond)
+	require.NoError(t, k.Reach(context.Background(), now.Add(-time.Hour)), "which is covered")
+	assert.False(t, k.Covers(week))
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := k.Reach(gone, week); err != nil {
+		require.ErrorIs(t, err, context.Canceled)
+	}
+	require.NoError(t, k.Reach(context.Background(), week))
+	assert.True(t, k.Covers(week))
 	found, err = k.All(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"new": true, "old": true}, found)
@@ -53,7 +59,7 @@ func TestKeptOfNothing(t *testing.T) {
 	_, err := k.All(context.Background())
 	require.NoError(t, err)
 	assert.True(t, k.Covers(time.UnixMilli(0)), "all of it was read")
-	k.Reach(time.UnixMilli(0))
+	require.NoError(t, k.Reach(context.Background(), time.UnixMilli(0)))
 }
 
 func TestTold(t *testing.T) {

@@ -79,15 +79,21 @@ func (r *records) holds(ctx context.Context, startMilli int64, names []string) (
 	if err != nil {
 		return nil, err
 	}
+	// To look for the field in every set and type takes longer than to read what fields there were.
+	since := time.UnixMilli(startMilli)
+	if !r.Covers(since) {
+		if err := r.Reach(ctx, since); err != nil {
+			return nil, err
+		}
+		if known, err = r.All(ctx); err != nil {
+			return nil, err
+		}
+	}
 	some := false
 	for a := range known {
 		some = some || slices.Contains(names, a.name)
 	}
-	covered := r.Covers(time.UnixMilli(startMilli))
-	if !covered {
-		r.Reach(time.UnixMilli(startMilli))
-	}
-	if !some || !covered {
+	if !some || !r.Covers(since) {
 		return func(attribute) bool { return true }, nil
 	}
 	return func(a attribute) bool { return known[a] }, nil
