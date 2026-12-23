@@ -62,7 +62,7 @@ func (o *Operations) Begin() { o.kept.Begin() }
 
 // Since gives the operations with a span at or after a time, in nanoseconds.
 func (o *Operations) Since(ctx context.Context, start uint64) ([]Operation, error) {
-	all, err := o.kept.All(ctx)
+	all, err := o.kept.Having(ctx, func(all map[Operation]int64) bool { return len(all) > 0 })
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,20 @@ func Among(operations []Operation) string {
 // ByService gives the names of the operations with a span at or after a time, those of the latest spans first, for the
 // services named or for all. SigNoz's pages expect the name of what a collector counts past its limit before them.
 func ByService(ctx context.Context, asks store.Store, start time.Time, services []string) (map[string][]string, error) {
-	all, err := OperationsOf(asks).kept.All(ctx)
+	all, err := OperationsOf(asks).kept.Having(ctx, func(all map[Operation]int64) bool {
+		sent := map[string]bool{}
+		for operation, last := range all {
+			if last >= start.UnixNano() {
+				sent[operation.Service] = true
+			}
+		}
+		for _, service := range services {
+			if !sent[service] {
+				return false
+			}
+		}
+		return len(all) > 0
+	})
 	if err != nil {
 		return nil, err
 	}

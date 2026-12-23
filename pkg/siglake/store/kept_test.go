@@ -54,6 +54,27 @@ func TestKeptBegins(t *testing.T) {
 	require.Eventually(t, func() bool { return k.Covers(time.Now()) }, 5*time.Second, time.Millisecond, "nobody asked")
 }
 
+func TestKeptLooksAgainForWhatIsNotThere(t *testing.T) {
+	table, reads := records{"a": time.Now()}, 0
+	k := Kept[string, bool]{Keeping: Keeping{TTL: time.Hour}, Read: func(ctx context.Context, from time.Time, into map[string]bool) error {
+		reads++
+		return table.read(ctx, from, into)
+	}}
+	with := func(name string) bool {
+		found, err := k.Having(context.Background(), func(found map[string]bool) bool { return found[name] })
+		require.NoError(t, err)
+		return found[name]
+	}
+	assert.True(t, with("a"))
+	table["b"] = time.Now()
+	assert.False(t, with("b"), "it was read just now")
+	k.at = k.at.Add(-justNow)
+	assert.True(t, with("b"))
+	assert.True(t, with("a"))
+	assert.False(t, with("c"))
+	assert.Equal(t, 2, reads)
+}
+
 func TestKeptOfNothing(t *testing.T) {
 	k := Kept[string, bool]{Keeping: Keeping{TTL: time.Nanosecond}, Read: records{"a": time.Now()}.read}
 	_, err := k.All(context.Background())

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"time"
 )
@@ -30,6 +31,8 @@ type Kept[K comparable, V any] struct {
 	at       time.Time
 	since    time.Time
 	reaching *reach
+	// looked is when Having last read for more.
+	looked time.Time
 }
 
 // longestReach is the time that one reading of older records may take.
@@ -67,6 +70,38 @@ func (k *Kept[K, V]) All(ctx context.Context) (map[K]V, error) {
 		return nil, err
 	}
 	k.found, k.at, k.since = known, now, since
+	return known, nil
+}
+
+const (
+	// justNow is how lately a reading must have been for another to be no use.
+	justNow = 2 * time.Second
+	// late is how much of what was read before Having reads again.
+	late = time.Minute
+)
+
+// Having gives everything that was found, and when that has not what is looked for, with what came since the last reading
+// as well: a service that began to send a moment ago is not one that is not there.
+func (k *Kept[K, V]) Having(ctx context.Context, has func(map[K]V) bool) (map[K]V, error) {
+	found, err := k.All(ctx)
+	if err != nil || has(found) {
+		return found, err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	last := k.at
+	if k.looked.After(last) {
+		last = k.looked
+	}
+	now := time.Now()
+	if k.TTL < time.Second || now.Sub(last) < justNow {
+		return k.found, nil
+	}
+	known := maps.Clone(k.found)
+	if err := k.Read(ctx, last.Add(-late), known); err != nil {
+		return nil, err
+	}
+	k.found, k.looked = known, now
 	return known, nil
 }
 

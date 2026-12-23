@@ -41,7 +41,13 @@ func (m *metadata) metricKeys(ctx context.Context, selectors []*telemetrytypes.F
 		stored = metrics.StoredNames(names...)
 		sort.Strings(stored)
 	}
-	known, err := metrics.Labels(ctx, m.asks, stored)
+	var asked []string
+	for _, selector := range selectors {
+		if selector.SelectorMatchType == telemetrytypes.FieldSelectorMatchTypeExact && selector.Name != "" && !strings.HasPrefix(selector.Name, "__") && !metrics.IsMade(selector.Name) {
+			asked = append(asked, selector.Name)
+		}
+	}
+	known, err := metrics.LabelsWith(ctx, m.asks, stored, asked)
 	if err != nil {
 		return nil, false, err
 	}

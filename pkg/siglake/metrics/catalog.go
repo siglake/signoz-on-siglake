@@ -215,7 +215,23 @@ func readLabels(ctx context.Context, asks store.Store, conds []string, into map[
 // Labels are the labels of the metrics that the table has under the stored names, of all when there are none. They
 // are kept for each such list of names.
 func Labels(ctx context.Context, asks store.Store, stored []string) (map[Labelled]bool, error) {
-	return labelsOf(asks, stored).All(ctx)
+	return LabelsWith(ctx, asks, stored, nil)
+}
+
+// LabelsWith looks once more for the labels that are asked for and are not among those kept.
+func LabelsWith(ctx context.Context, asks store.Store, stored, asked []string) (map[Labelled]bool, error) {
+	return labelsOf(asks, stored).Having(ctx, func(known map[Labelled]bool) bool {
+		names := map[string]bool{}
+		for l := range known {
+			names[l.Label] = true
+		}
+		for _, name := range asked {
+			if !names[name] {
+				return false
+			}
+		}
+		return len(known) > 0
+	})
 }
 
 // LabelsSoon has them read beside whoever is going to ask for them.
@@ -267,6 +283,11 @@ func Ends(kind string) []string {
 		return []string{".count", ".sum", ".quantile"}
 	}
 	return []string{""}
+}
+
+// IsMade reports whether a label is one that SigNoz makes and no point was sent with.
+func IsMade(label string) bool {
+	return label == boundLabel || label == quantileLabel || label == "metric_name"
 }
 
 // MadeLabel is the label that the points of a stored metric have by their place in it when SigNoz makes the metric with

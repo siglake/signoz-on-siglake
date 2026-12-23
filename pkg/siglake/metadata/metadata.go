@@ -169,7 +169,18 @@ const (
 )
 
 func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) ([]*telemetrytypes.TelemetryFieldKey, bool, error) {
-	known, err := r.All(ctx)
+	known, err := r.Having(ctx, func(known map[attribute]bool) bool {
+		names := map[string]bool{}
+		for a := range known {
+			names[a.name] = true
+		}
+		for _, selector := range selectors {
+			if selector.SelectorMatchType == telemetrytypes.FieldSelectorMatchTypeExact && selector.Name != "" && !names[selector.Name] && !r.isStatic(selector.Name) {
+				return false
+			}
+		}
+		return len(known) > 0
+	})
 	if err != nil {
 		return nil, false, err
 	}
@@ -226,6 +237,16 @@ func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKey
 		}
 	}
 	return keys, complete, nil
+}
+
+// isStatic reports whether a field of the name is a column.
+func (r *records) isStatic(name string) bool {
+	for _, fields := range r.static {
+		if _, ok := fields[name]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // selects follows SigNoz's own conditions on its tables of keys: an exact name with regard to case, a part of a name
