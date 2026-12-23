@@ -215,15 +215,19 @@ func (a Attributes) Maps() []string {
 	return []string{string(a), string(a) + "_int", string(a) + "_double", string(a) + "_bool"}
 }
 
-// Texts are the set's names and values made texts to look through, a line a name or value.
-func (a Attributes) Texts() []string {
+// Texts are the set's names and values made texts to look through, a line a name or value. Those of the decimal that is
+// named hidden are left out: it is not the sender's, and nobody is shown it.
+func (a Attributes) Texts(hidden string) []string {
 	var texts []string
 	for i, m := range a.Maps() {
-		values := fmt.Sprintf("map_values(%s)", m)
+		keys, values := fmt.Sprintf("map_keys(%s)", m), fmt.Sprintf("map_values(%s)", m)
+		if m == string(a)+"_double" && hidden != "" {
+			keys, values = fmt.Sprintf("array_remove(%s, %s)", keys, Str(hidden)), fmt.Sprintf("array_remove(%s, coalesce(%s, cast('NaN' as double)))", values, a.Decimal(hidden))
+		}
 		if i > 0 {
 			values = fmt.Sprintf("arrow_cast(%s, 'List(Utf8)')", values)
 		}
-		texts = append(texts, fmt.Sprintf("array_to_string(map_keys(%s), chr(10))", m), fmt.Sprintf("array_to_string(%s, chr(10))", values))
+		texts = append(texts, fmt.Sprintf("array_to_string(%s, chr(10))", keys), fmt.Sprintf("array_to_string(%s, chr(10))", values))
 	}
 	return texts
 }

@@ -276,7 +276,7 @@ func (s Source) search(q qbtypes.QueryInfo, context telemetrytypes.FieldContext,
 	has := func(sql string) string { return fmt.Sprintf("%s ilike %s", sql, pattern) }
 	set := func(a sqlgen.Attributes) []string {
 		var conds []string
-		for _, text := range a.Texts() {
+		for _, text := range a.Texts("") {
 			conds = append(conds, has(text))
 		}
 		return conds

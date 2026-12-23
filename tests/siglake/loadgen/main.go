@@ -47,7 +47,7 @@ var (
 	services = flag.Int("services", 60, "services")
 	pods     = flag.Int("pods", 5, "pods of a service")
 	seed     = flag.Uint64("seed", 1, "another seed makes other records")
-	ids      = flag.Bool("ids", false, "logs: give each record the attribute siglake.id, twelve random hex digits, as the collector's transform does")
+	ids      = flag.Bool("ids", false, "logs: give each record the attribute siglake.id, a random number of 48 bits, as the collector's transform does")
 	packed   = flag.Bool("gzip", false, "send gzip")
 )
 
@@ -150,7 +150,7 @@ func logs(r *rand.Rand, first, n int64, t0 time.Time) ([]byte, error) {
 		a.PutBool("cache.hit", r.IntN(3) > 0)
 		a.PutStr("thread.name", fmt.Sprintf("worker-%d", r.IntN(32)))
 		if *ids {
-			a.PutStr("siglake.id", fmt.Sprintf("%012x", r.Uint64()>>16))
+			a.PutDouble("siglake.id", float64(r.Uint64()>>16))
 		}
 		// Keys that only some services send, and a few that hardly anybody does.
 		for k := range 3 {

@@ -229,7 +229,7 @@ func search(context telemetrytypes.FieldContext, text string) (string, error) {
 	var conds []string
 	column := func(sql string) { conds = append(conds, fmt.Sprintf("%s ilike %s", sql, pattern)) }
 	set := func(a sqlgen.Attributes) {
-		for _, text := range a.Texts() {
+		for _, text := range a.Texts(store.IDAttribute) {
 			column(text)
 		}
 	}
@@ -284,10 +284,10 @@ func hasToken(key *telemetrytypes.TelemetryFieldKey, value any) (string, error) 
 	return fmt.Sprintf("word_terms(body, %s)", sqlgen.Str(word)), nil
 }
 
-// An id is the record's nanosecond and the digits the collector gave it, so that ids order records as their times do
+// An id is the record's nanosecond and the number the collector gave it, in hexadecimal digits, so that ids order records as their times do
 // and one of them says where in the table its record is.
 var (
-	digits = fmt.Sprintf("coalesce(%s, '')", own.Text(store.IDAttribute).SQL)
+	digits = fmt.Sprintf("coalesce(lpad(to_hex(cast(%s as bigint)), 12, '0'), '')", own.Decimal(store.IDAttribute))
 	idSQL  = fmt.Sprintf("concat(lpad(cast(timestamp_ns as varchar), 19, '0'), '-', %s)", digits)
 	idText = regexp.MustCompile(`^(\d{19})-([0-9a-f]*)$`)
 )

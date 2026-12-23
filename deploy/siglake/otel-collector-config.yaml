@@ -1,9 +1,10 @@
 # SigNoz's own collector, unmodified, sending what it receives to Siglake.
 #
 # SIGLAKE_INGEST is Siglake's OTLP address (http://siglake:4318) and SIGLAKE_WORKSPACE the workspace the query
-# service was told of. A log record is given the attribute `siglake.id`, twelve random hex digits (the last
+# service was told of. A log record is given the attribute `siglake.id`, a random number of 48 bits (the last twelve digits
 # of a UUID): SigNoz pages through logs, and links to them, by an id that its ClickHouse exporter would have made. The
-# id it is shown is the record's time and these digits, so they tell apart only records of one nanosecond.
+# id it is shown is the record's time and this number, so it tells apart only records of one nanosecond. It is a decimal
+# since Siglake keeps those apart from texts: as a text it made every question for one of a log's own texts slower by a fifth.
 receivers:
   otlp:
     protocols:
@@ -16,7 +17,7 @@ processors:
     log_statements:
       - context: log
         statements:
-          - set(attributes["siglake.id"], Substring(UUID(), 24, 12)) where attributes["siglake.id"] == nil
+          - set(attributes["siglake.id"], Double(ParseInt(Substring(UUID(), 24, 12), 16))) where attributes["siglake.id"] == nil
 exporters:
   otlphttp/siglake:
     endpoint: ${env:SIGLAKE_INGEST}

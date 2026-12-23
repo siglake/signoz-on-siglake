@@ -149,6 +149,7 @@ func (r *rows) value(c *column) any {
 					out[k] = float64(v)
 				}
 			case map[string]float64:
+				delete(m, IDAttribute)
 				for k, v := range m {
 					out[k] = v
 				}
@@ -166,6 +167,7 @@ func (r *rows) value(c *column) any {
 			case map[string]int64:
 				texts(out, m)
 			case map[string]float64:
+				delete(m, IDAttribute)
 				texts(out, m)
 			case map[string]bool:
 				texts(out, m)
@@ -187,7 +189,7 @@ func (r *rows) value(c *column) any {
 		return telemetrystoretypes.NewJSONValue(*document(map[string]any{"name": r.Rows.Value(c.first), "version": r.Rows.Value(c.first + 1), "attributes": document(r.merged(c.first + 2))}))
 	}
 	value := r.Rows.Value(c.first)
-	if m, ok := value.(map[string]string); ok {
+	if m, ok := value.(map[string]float64); ok {
 		delete(m, IDAttribute)
 	}
 	return value
@@ -203,6 +205,7 @@ func (r *rows) merged(first int) map[string]any {
 		case map[string]int64:
 			whole(attributes, m)
 		case map[string]float64:
+			delete(m, IDAttribute)
 			whole(attributes, m)
 		case map[string]bool:
 			whole(attributes, m)

@@ -222,7 +222,7 @@ func (s Source) searched(expression string) (string, error) {
 		conds = append(conds, in("label"))
 	}
 	for _, set := range []sqlgen.Attributes{resource, scope, own} {
-		for _, text := range set.Texts() {
+		for _, text := range set.Texts("") {
 			conds = append(conds, in(text))
 		}
 	}
