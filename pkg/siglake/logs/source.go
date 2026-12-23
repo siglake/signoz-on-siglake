@@ -174,33 +174,43 @@ func bodyCondition(op qbtypes.FilterOperator, value any) (string, bool, error) {
 	text := querybuilder.FormatValueForContains(value)
 	switch op {
 	case qbtypes.FilterOperatorLike:
-		return "body ilike " + sqlgen.Str(text), true, nil
+		return inBody(text), true, nil
 	case qbtypes.FilterOperatorNotLike:
 		return "body not ilike " + sqlgen.Str(text), true, nil
 	case qbtypes.FilterOperatorRegexp, qbtypes.FilterOperatorNotRegexp:
-		cond, err := matches("body", strings.ToLower(text))
+		cond, err := bodyMatches(strings.ToLower(text))
 		if op == qbtypes.FilterOperatorNotRegexp && err == nil {
 			cond = "not (" + cond + ")"
 		}
 		return cond, true, err
 	case qbtypes.FilterOperatorContains:
-		return "body ilike " + sqlgen.Str("%"+text+"%"), true, nil
+		return inBody("%" + text + "%"), true, nil
 	case qbtypes.FilterOperatorNotContains:
 		return "body not ilike " + sqlgen.Str("%"+text+"%"), true, nil
 	}
 	return "", false, nil
 }
 
-// matches is a lowercased regular expression on a column lowercased. One that is plain text is looked for as text,
+// inBody is a pattern on the body, without regard to case. The words it tells are asked for beside it: the table's index
+// holds the body's words, and the pattern alone would read every row.
+func inBody(pattern string) string {
+	cond := "body ilike " + sqlgen.Str(pattern)
+	if words := sqlgen.WordsOf("body", pattern); words != "" {
+		return "(" + words + " and " + cond + ")"
+	}
+	return cond
+}
+
+// bodyMatches is a lowercased regular expression on the body lowercased. One that is plain text is looked for as text,
 // which reads no expression engine's way through every row.
-func matches(column, lowered string) (string, error) {
+func bodyMatches(lowered string) (string, error) {
 	if text, plain := plainText(lowered); plain {
-		return fmt.Sprintf("%s ilike %s", column, sqlgen.Str("%"+sqlgen.LikeText(text)+"%")), nil
+		return inBody("%" + sqlgen.LikeText(text) + "%"), nil
 	}
 	if _, err := sqlgen.Regexp(lowered); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("regexp_like(lower(%s), %s)", column, sqlgen.Str(lowered)), nil
+	return fmt.Sprintf("regexp_like(lower(body), %s)", sqlgen.Str(lowered)), nil
 }
 
 // plainText is the text that an expression matches when that is all it does.
@@ -232,7 +242,7 @@ func search(context telemetrytypes.FieldContext, text string) (string, error) {
 	case telemetrytypes.FieldContextLog:
 		log()
 	case telemetrytypes.FieldContextBody:
-		column("body")
+		conds = append(conds, inBody("%"+sqlgen.LikeText(text)+"%"))
 	case telemetrytypes.FieldContextAttribute:
 		set(own)
 	case telemetrytypes.FieldContextResource:

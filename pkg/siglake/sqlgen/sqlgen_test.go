@@ -112,3 +112,24 @@ func TestAnExpressionThatDoesNotCompile(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// What a pattern tells of the words of every text it matches, and no more: the ends of a run that the pattern does not
+// show may go on in the text.
+func TestWordsOfAPattern(t *testing.T) {
+	for pattern, words := range map[string]string{
+		"%user 101 signed in%": "word_terms(b, '101 signed') and word_pattern(b, '*user') and word_prefix(b, 'in')",
+		"%refused%":            "word_pattern(b, '*refused*')",
+		"refused%":             "word_prefix(b, 'refused')",
+		"%refused":             "word_pattern(b, '*refused')",
+		"refused":              "word_terms(b, 'refused')",
+		`%a\_b%`:               "word_pattern(b, '*a') and word_prefix(b, 'b')",
+		"%a_b%":                "word_pattern(b, '*a*') and word_pattern(b, '*b*')",
+		"%x über y%":           "word_pattern(b, '*x') and word_prefix(b, 'y')",
+		"%xé y z%":             "word_terms(b, 'y') and word_prefix(b, 'z')",
+		"% -- %":               "",
+		"":                     "",
+	} {
+		assert.Equal(t, words, WordsOf("b", pattern), pattern)
+	}
+	assert.Equal(t, "word_terms(b, '"+strings.TrimSpace(strings.Repeat("longer ", mostWords))+"')", WordsOf("b", strings.Repeat("a longer ", 40)))
+}
