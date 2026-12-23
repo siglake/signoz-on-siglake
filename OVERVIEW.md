@@ -7,8 +7,9 @@ affiliated with SigNoz or endorsed by it.
 
 In short, from the runs told below:
 
-- SigNoz's own integration tests ask for telemetry 4,703 times. The fork gives stock SigNoz's answer to 4,389 of
-  these calls, refuses 268 with an error that says why, and answers 46 differently.
+- SigNoz's own integration tests ask for telemetry 4,071 times. The fork gives stock SigNoz's answer to 3,802 of
+  these calls, refuses 237 with an error that says why, and answers 32 differently. The tests that the fork adds, for
+  pages that SigNoz's do not ask for, make 632 more: 587 are answered as on stock, 31 refused, 14 answered differently.
 - On one machine, with one collector for each, it took made telemetry in 7 to 16 times as fast as stock SigNoz and stored
   it in 61% of the bytes.
 - Asked one question at a time it was the faster one in 21 of 33 questions, and at the median took 0.81 of stock's time.
@@ -216,7 +217,8 @@ and five would show a record later.
 
 ### Against stock SigNoz, answer for answer
 
-SigNoz's integration tests are run against stock SigNoz. Each call that a test makes is made of the fork too, which was
+SigNoz's integration tests are run against stock SigNoz, and so are the tests that this fork adds for pages that SigNoz's
+do not ask for (`tests/integration/tests/siglakepages`). Each call that a test makes is made of the fork too, which was
 sent the same records as OTLP, and the two answers are held together field by field. What may differ without counting as a
 difference has a name and is counted: times taken, random ids, the order of rows that tie, the last bits of a sum, a
 percentile within 1.1% where ClickHouse's own is of a sample. `tests/siglake/README.md` says how to run it.
@@ -224,18 +226,19 @@ Every suite was run on the last code that this page describes, against the pre-r
 suites were run a second time, and it is the second run that counts: in the first, four of their tests did not start, as
 a port was taken.
 
-| | calls |
-|---|--:|
-| that ask for telemetry, compared | 4,703 |
-| equal | 4,389, of them 333 empty on both |
-| refused by the fork, with the typed error | 268 |
-| different | 46 |
+| calls | of SigNoz's own tests | of the tests that the fork adds | together |
+|---|--:|--:|--:|
+| that ask for telemetry, compared | 4,071 | 632 | 4,703 |
+| equal | 3,802 | 587 | 4,389 |
+| of the equal ones, empty on both | 248 | 85 | 333 |
+| refused by the fork, with the typed error | 237 | 31 | 268 |
+| different | 32 | 14 | 46 |
 
 59 more calls are of tests that write rows which no OTLP sender could have caused, and are left out. To see what the
 comparison itself gets wrong, stock was compared with a second stock in the same way, on v0.156.0: 3,747 of 3,748 answers
 were equal.
 
-**Refused:**
+**Refused**, in both kinds of tests together:
 
 | calls | what |
 |--:|---|
@@ -247,7 +250,7 @@ were equal.
 | 3 | the cost meter |
 | 2 | audit logs |
 
-**Different:**
+**Different**, in both together:
 
 | calls | what |
 |--:|---|
@@ -268,7 +271,8 @@ One more difference is known, which an earlier run showed and this one did not. 
 table that it reads is not filled, where the fork counts spans by whole hours. The tests ask about 45 minutes, and in this
 run no hour began within them.
 
-**On the released Siglake 1.0.1**, which can be had today, every suite was run once with the same code of the fork:
+**On the released Siglake 1.0.1**, which can be had today, every suite was run once with the same code of the fork. The
+counts are of both kinds of tests:
 
 | | pre-release build | Siglake 1.0.1 |
 |---|--:|--:|
