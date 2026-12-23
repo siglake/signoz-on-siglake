@@ -1,3 +1,8 @@
+**This is an independent fork of SigNoz v0.157.0 that keeps logs, traces and metrics in
+[Siglake](https://github.com/siglake/siglake) instead of ClickHouse. It is not affiliated with or endorsed by SigNoz.
+[OVERVIEW.md](OVERVIEW.md) says how it is built, what was measured and tested, and what does not work. Everything below is
+SigNoz's own README.**
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/readme-assets/signoz-hero-dark.png" width="900">

@@ -1,0 +1,369 @@
+# SigNoz on Siglake
+
+This is SigNoz v0.157.0 with its logs, traces and metrics kept in [Siglake](https://github.com/siglake/siglake) instead
+of ClickHouse. Siglake takes OpenTelemetry in over OTLP, keeps it as Apache Parquet files in Apache Iceberg tables, on a
+disk or in an object store, with an index beside each file, and answers SQL. The fork is independent: it is not
+affiliated with SigNoz or endorsed by it.
+
+In short, from the runs told below:
+
+- SigNoz's own integration tests ask for telemetry 4,685 times. The fork gives stock SigNoz's answer to 4,372 of
+  these calls, refuses 268 with an error that says why, and answers 45 differently.
+- On one machine, with one collector for each, it took made telemetry in 7 to 16 times as fast as stock SigNoz and stored
+  it in 61% of the bytes.
+- Asked one question at a time it was the faster one in 21 of 33 questions, and at the median took 0.81 of stock's time.
+  Asked eight at a time it was the faster one in 15 of 33, and at the median took 1.02 of stock's time.
+- It is slower on metrics (up to 3.1 times stock's time), on the service map (3.0 times) and on the list of exceptions
+  (4.8 times). With eight questions at a time the service map takes 14 times stock's time and the exceptions 17 times.
+- A new record shows after about 3 seconds, on stock after 1.
+- It has run on single machines, in tests. Nobody has run it in production.
+
+## How it is built
+
+The change is in SigNoz's query service. `telemetrystore.provider: siglake` turns it on. The default is `clickhouse`, as
+in SigNoz.
+
+| | |
+|---|---|
+| `pkg/siglake/client` | asks Siglake's reader over HTTP and reads its answers as Arrow |
+| `pkg/siglake/store` | SigNoz's telemetry store on that client. It sends only SQL that this program wrote and refuses any other text |
+| `pkg/siglake/sqlgen` | conditions, aggregates, lists, literals: what the questions are made of |
+| `pkg/siglake/metadata` | the names and values of fields, for menus and for resolving a filter's names |
+| `pkg/siglake/logs`, `traces`, `metrics` | the query builder's questions for the three tables, a trace's pages, funnels, the metrics explorer |
+| `pkg/siglake/prom` | PromQL, by Prometheus's own engine over Siglake's metrics |
+| `pkg/siglake/reader` | the older pages: services, the service map, exceptions, usage, and what is refused |
+| `siglake.go` files beside SigNoz's own packages | where the two meet: the choice of a store, AI traces, infrastructure pages, the history of alerts |
+
+- **SigNoz's collector is unmodified**, the released image of v0.144.17. It sends OTLP to Siglake. Its settings are in
+  `deploy/siglake/otel-collector-config.yaml`. They add one attribute to each log record, a random number, because SigNoz
+  pages through logs by an id that its ClickHouse exporter would have made.
+- **No ClickHouse and no keeper run.** In their place run Siglake's three roles (`ingest`, `compact`, `query`) and a
+  Postgres for the catalog of its tables. The history of alerts, which SigNoz keeps in ClickHouse, is in SigNoz's own
+  database.
+- **What cannot be answered is refused.** The API says 501 with the code `siglake_unsupported` and a sentence that gives
+  the reason. It does not answer such a question with nothing or with something near it. A question that fails in Siglake
+  gives an error too.
+- **Of SigNoz's files 27 are changed**, by 220 lines added and 23 removed, besides a paragraph at the top of
+  `README.md`. The rest is new: about 13,700 lines under `pkg/`, 600 of them tests, and 3,100 of tests and comparison
+  under `tests/`. Nothing under `ee/`, `cmd/enterprise/` or `frontend/` is changed. The fork builds SigNoz's community
+  edition, which keeps its own settings in SQLite.
+- **The licence files are SigNoz's, unchanged.** All that this fork adds is outside `ee/` and `cmd/enterprise/`, and so
+  under the MIT licence.
+
+## What it gains and what it costs
+
+### How it was measured
+
+- **The two:** SigNoz v0.157.0, its released community image, on ClickHouse 25.12.5; and this fork on a pre-release build
+  of Siglake 1.0.2 (its `main` at commit `d6cdb029`). Both were fed by SigNoz's collector v0.144.17, one collector each.
+- **The machine:** one AWS m9gd.4xlarge (16 cores, arm64, 64 GiB of memory, a local NVMe disk). One stack was up at a
+  time, bounded neither in CPU nor in memory. The program that sent or asked ran on the same machine and shared its cores.
+- **The telemetry** is made, by `tests/siglake/loadgen`: 100 million log records and 48 million spans over 24 hours, 120
+  million points of a million metric series over 2 hours, 60 services. Other telemetry will give other figures.
+- **Stock's settings.** SigNoz's server ran with its published defaults, its cache of results off on both sides.
+  ClickHouse ran with the settings of its official image, the cluster settings of SigNoz's integration tests and the
+  tables that SigNoz's migrations make. The collector's settings were changed, in stock's favour: with its default queues
+  it threw records away at this rate. Its queues were made to block (16 consumers, 64 batches), its timeouts 60 s, its
+  batches 10,000 to 20,000 records, and its logs exporter was given 512 concurrent writes, the fastest of what was tried.
+- **The fork's settings.** Siglake wrote and committed once a second (its defaults are five seconds and five). Its tables
+  of logs and spans had a record's own attributes in the index, a choice made with the table and not Siglake's default.
+- Both had finished merging their tables before they were asked anything.
+- **Most figures are of one run.** The 33 questions were timed twice on stock and three times on the fork, and the last
+  of each is shown. From one pass to another the middle question moved by 2% or less.
+
+### Taking telemetry in
+
+Until the last row could be counted; for stock's points until its collector had taken them all. MiB are of OTLP before
+compression.
+
+| | stock, local disk | fork, local disk | fork, tables in S3 |
+|---|--:|--:|--:|
+| logs | 123,998 rows/s, 48 MiB/s | 929,416 rows/s, 358 MiB/s | 928,404 rows/s, 358 MiB/s |
+| spans | 144,295 rows/s, 30 MiB/s | 1,941,643 rows/s, 403 MiB/s | 1,878,377 rows/s, 390 MiB/s |
+| metric points | 192,277 rows/s, 23 MiB/s | 3,057,387 rows/s, 373 MiB/s | 3,082,986 rows/s, 376 MiB/s |
+| CPU of the collector, all three | 11,234 s | 811 s | 812 s |
+| CPU of the store, all three | 11,507 s | 696 s | 718 s |
+
+An earlier load of the fork came to 959,016, 2,036,035 and 3,141,776 rows/s (370, 423 and 383 MiB/s). Merging that went on
+after the last row is in neither's CPU time. What bounded stock's logs was its collector's ClickHouse exporter. A second
+collector beside the first was not tried.
+
+### Stored
+
+After merging, indexes included.
+
+| | stock | fork |
+|---|--:|--:|
+| logs | 9,786 MiB | 9,730 MiB |
+| spans | 4,151 MiB | 2,031 MiB |
+| metric points | 2,872 MiB | 279 MiB |
+| tables of the attributes' names and values | 2,931 MiB | none: they are read from the tables above |
+| all | 19,740 MiB | 12,040 MiB |
+
+The fork's logs hold 3,025 MiB of index. While files that merging has replaced are still kept, for about half an hour, the
+fork's tables take about twice their size.
+
+### Asking
+
+33 questions that SigNoz's pages ask, through its HTTP API, over the telemetry above. Milliseconds, the median. **Warm**
+means that nothing was restarted or emptied before: each question was asked 20 times one after another, and then 80 times
+with eight at a time ("8" in the table), each time about another service, user, trace or stretch of time, the same ones on
+both. Both gave answers of the same size to every question. In the columns "S3" the fork's tables were in Amazon S3 in the
+machine's region; stock was not run with its tables there.
+
+| question | stock | fork | fork / stock | stock, 8 | fork, 8 | fork / stock, 8 | fork on S3 | fork on S3, 8 |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| logs: newest 100, a day | 99 | 80 | 0.81 | 426 | 139 | 0.33 | 215 | 212 |
+| logs: newest 100 of one service, a day | 46 | 30 | 0.65 | 70 | 52 | 0.74 | 121 | 105 |
+| logs: newest 100 errors of one service, 1 h | 65 | 36 | 0.55 | 73 | 101 | 1.38 | 406 | 100 |
+| logs: newest 100 with a frequent text, a day | 102 | 85 | 0.83 | 334 | 107 | 0.32 | 162 | 152 |
+| logs: a text that few have, a day | 341 | 632 | 1.85 | 424 | 3,316 | 7.81 | 1,449 | 3,318 |
+| logs: a text that none has, a day | 200 | 13 | 0.07 | 107 | 28 | 0.26 | 13 | 26 |
+| logs: one user's (own attribute), a day | 259 | 270 | 1.04 | 341 | 1,608 | 4.71 | 730 | 1,643 |
+| logs: of one trace, a day | 31 | 17 | 0.54 | 31 | 46 | 1.46 | 313 | 91 |
+| logs: counted by severity, 5 min steps, a day | 253 | 262 | 1.03 | 1,854 | 2,033 | 1.10 | 317 | 2,050 |
+| logs: counted by severity, 1 min steps, 1 h | 32 | 20 | 0.63 | 114 | 114 | 1.00 | 87 | 115 |
+| logs: ten services with most errors, a day | 798 | 22 | 0.03 | 6,130 | 112 | 0.02 | 22 | 114 |
+| logs: p95 of an attribute by route, 6 h | 449 | 1,149 | 2.56 | 3,208 | 7,497 | 2.34 | 1,113 | 6,034 |
+| menu: log attributes' names | 8.7 | 0.6 | 0.07 | 11 | 15 | 1.39 | 0.6 | 9.7 |
+| menu: services' names | 7.5 | 0.5 | 0.07 | 20 | 10 | 0.52 | 0.5 | 9.3 |
+| menu: routes, among one service's logs | 129 | 164 | 1.27 | 121 | 1,254 | 10.36 | 235 | 1,329 |
+| traces: newest 100 spans, a day | 75 | 58 | 0.78 | 147 | 61 | 0.41 | 141 | 128 |
+| traces: newest 100 slow spans of one service, a day | 63 | 60 | 0.96 | 76 | 77 | 1.02 | 111 | 110 |
+| traces: one user's spans (own attribute), a day | 283 | 128 | 0.45 | 500 | 208 | 0.42 | 549 | 307 |
+| traces: 20 traces of one service, 1 h | 78 | 44 | 0.56 | 159 | 210 | 1.32 | 447 | 222 |
+| traces: p99 by service, 5 min steps, 6 h | 109 | 74 | 0.68 | 339 | 315 | 0.93 | 185 | 337 |
+| traces: errors by service and operation, a day | 102 | 19 | 0.18 | 572 | 66 | 0.12 | 57 | 82 |
+| trace: the waterfall | 63 | 32 | 0.51 | 54 | 36 | 0.66 | 175 | 89 |
+| trace: the flame graph | 50 | 15 | 0.30 | 49 | 17 | 0.34 | 147 | 70 |
+| services: the list, 1 h | 70 | 60 | 0.85 | 175 | 149 | 0.85 | 152 | 155 |
+| services: the list, a day | 355 | 334 | 0.94 | 2,499 | 2,263 | 0.91 | 376 | 2,458 |
+| services: one's top operations, 1 h | 45 | 12 | 0.28 | 50 | 78 | 1.54 | 56 | 73 |
+| services: the map, 1 h | 35 | 105 | 3.01 | 37 | 528 | 14.22 | 227 | 575 |
+| exceptions: the list, 6 h | 9.6 | 46 | 4.84 | 13 | 217 | 16.81 | 106 | 234 |
+| metrics: a counter's rate by service, 1 h | 74 | 187 | 2.55 | 148 | 624 | 4.21 | 328 | 635 |
+| metrics: a gauge's mean by pod of one service, 1 h | 36 | 103 | 2.91 | 48 | 130 | 2.70 | 312 | 132 |
+| metrics: p99 of a histogram by service, 1 h | 201 | 252 | 1.25 | 988 | 870 | 0.88 | 396 | 866 |
+| metrics: a counter's rate in PromQL, 1 h | 50 | 154 | 3.10 | 78 | 513 | 6.56 | 277 | 509 |
+| metrics: the list with its series counted, 1 h | 423 | 1,244 | 2.94 | 2,201 | 8,699 | 3.95 | 1,251 | 8,562 |
+
+| fork's time over stock's | one at a time | eight at a time |
+|---|--:|--:|
+| faster than stock | 21 of 33 | 15 of 33, and one the same |
+| median | 0.81 | 1.02 |
+| least and most | 0.03, 4.84 | 0.02, 16.81 |
+| tables in S3: faster than stock on its local disk | 5 of 33 | 13 of 33 |
+| tables in S3: median | 2.17 | 1.40 |
+| tables in S3: median over the fork's own time from its local disk | 2.3 | 1.06 |
+
+The questions at eight at a time were asked after those at one, and by then the reader held in memory much of what they
+read from S3.
+
+Where the fork is slower, and why:
+
+- **Metrics.** Stock keeps the labels of each series once, in a table of series. Siglake has them at every point and reads
+  them there.
+- **The service map and the exceptions.** Stock's collector writes tables made for these two pages. The fork works both
+  out from the spans each time.
+- **A record's own attributes** (a percentile of one, a menu of its values, a list of scattered records). Siglake keeps
+  them in maps, and reads a page of maps whole for one record of it.
+- **Eight at a time.** A question that has much to read uses all the cores in Siglake, so eight such take up to eight
+  times as long.
+- **The treemap of the metrics page**, which is not among the 33, counts every series and takes 9 to 15 s on the fork.
+  Stock was not timed on it.
+
+The menus of names are fast because the fork keeps the names it found for a minute. The memory of Siglake's reader reached
+5.6 GiB while the 33 questions were asked; ClickHouse's was not measured while it was asked.
+
+### Asking cold
+
+The first question after the store's start, milliseconds, one asking of each. On a local disk the machine's page cache was
+emptied before. For S3 Siglake's reader was started again: the first column is asked at once, when the objects had been
+read seconds before; the second after six minutes in which nothing read the tables, because an object left alone is slower
+to begin.
+
+| | stock, local disk | fork, local disk | fork, S3 | fork, S3, after six minutes |
+|---|--:|--:|--:|--:|
+| logs: newest 100, a day | 93 | 40 | 316 | 318 |
+| logs: a text that few have, a day | 518 | 641 | 2,659 | 3,243 |
+| logs: ten services with most errors, a day | 1,151 | 40 | 524 | 815 |
+| trace: the waterfall | 144 | 36 | 479 | 745 |
+| metrics: a counter's rate by service, 1 h | 98 | 241 | 911 | 762 |
+
+Of all 33 questions the fork was the faster one in 20 from the local disk and in 2 with its tables in S3. When SigNoz's
+own server starts, the fork reads a day of names, and the first question waits for it: 0.5 to 3 s. A menu about records
+older than that day, asked first of all, took 8 s. Stock's slowest first question took 1.2 s.
+
+### From sending to seeing
+
+One record at a time is sent to the collector, and its page is asked until it shows it. Milliseconds, the median and the
+most of 20 records, of 10 for S3.
+
+| | stock | fork, local disk | fork, S3 |
+|---|--:|--:|--:|
+| a log in the Logs explorer | 1,009, 1,022 | 3,105, 4,090 | 3,027, 4,080 |
+| a trace's waterfall | 986, 1,049 | 3,088, 4,129 | 3,017, 4,101 |
+| a span in the Traces explorer | 1,006, 1,023 | 2,028, 3,324 | 3,043, 3,206 |
+| a point in a panel | 1,003, 1,012 | 3,071, 4,091 | 3,027, 3,990 |
+
+This is with Siglake writing and committing once a second each, as in the compose file here. Its defaults of five seconds
+and five would show a record later.
+
+## Test results
+
+### Against stock SigNoz, answer for answer
+
+SigNoz's integration tests are run against stock SigNoz. Each call that a test makes is made of the fork too, which was
+sent the same records as OTLP, and the two answers are held together field by field. What may differ without counting as a
+difference has a name and is counted: times taken, random ids, the order of rows that tie, the last bits of a sum, a
+percentile within 1.1% where ClickHouse's own is of a sample. `tests/siglake/README.md` says how to run it.
+Every suite was run once, and those that later changes touched were run again after them.
+
+| | calls |
+|---|--:|
+| that ask for telemetry, compared | 4,685 |
+| equal | 4,372, of them 325 empty on both |
+| refused by the fork, with the typed error | 268 |
+| different | 45 |
+
+59 more calls are of tests that write rows which no OTLP sender could have caused, and are left out. To see what the
+comparison itself gets wrong, stock was compared with a second stock in the same way, on v0.156.0: 3,747 of 3,748 answers
+were equal.
+
+**Refused:**
+
+| calls | what |
+|--:|---|
+| 130 | how long rows are kept, shown and set (127), and the disks they are on (3) |
+| 90 | a condition on a path into a log body that is JSON |
+| 23 | SQL written for ClickHouse, 12 of them heatmaps |
+| 16 | columns and indexes for single attributes: made, removed and listed |
+| 4 | the values of every field at once |
+| 3 | the cost meter |
+| 2 | audit logs |
+
+**Different:**
+
+| calls | what |
+|--:|---|
+| 12 | PromQL sums and averages of values that cancel or are huge. The fork uses Prometheus's own engine, stock a translation to SQL |
+| 7 | the list of JSON paths that have been given a column: empty on the fork, which has none |
+| 5 | the sum or rate of a span's point in time: stock says 500, the fork 400 |
+| 4 | funnels that nobody completes: stock says 500, since its rate is not a number; the fork answers with nothing in that place |
+| 4 | funnels without steps: 500 on both, in other words |
+| 3 | an experimental switch that keeps span attributes as JSON, which the fork does not follow |
+| 3 | one metric stored under two names, behind an experimental switch: a fault in Siglake's reader, 500 |
+| 2 | usage: stock's table was empty, the fork counts spans by whole hours |
+| 2 | whether a counter only rises, where its records disagree: the fork says what the newest does, as SigNoz's own test asks |
+| 1 | a label with a backslash in it: the fork gives what SigNoz's own test asks for |
+| 1 | the value in one alert on AI traces, 510 on stock and 420 here. Stock's statement does not order its points, and in repeated runs its value changed |
+| 1 | a message that names the user it refuses by the server's own id |
+
+The suite of one experimental switch of SigNoz's (`use_json_body`, off by default) is not in these figures. The fork does
+not follow the switch, and 25 of that suite's calls differ.
+
+### In the browser
+
+SigNoz's browser tests (Playwright, Chromium, up to three tries) were run on each of the two. They are written for the
+enterprise edition, so the list of errors that they pass over was given one more: the community edition's answer about a
+licence.
+
+| | tests |
+|---|--:|
+| pass on both | 726 |
+| fail on both, and so say nothing about the fork | 47 |
+| skipped on both | 12 |
+| **pass on stock, fail on the fork** | **4** |
+
+Three of the four ask for what is refused: two pages of the cost meter, and a dashboard variable written in ClickHouse's
+SQL. The fourth is the page of one service. Stock lists a service's operations by when their spans were written, the fork
+by the spans' own time. The test sends spans half an hour old and asks for the last thirty minutes, and the fork finds
+none.
+
+## Known gaps
+
+"Its list" is the list of work for the Siglake release after 1.0.2, as it stands. It is not a promise.
+
+| gap | today | cause | where it closes |
+|---|---|---|---|
+| **ClickHouse SQL** in panels, dashboard variables and alert rules | refused; an alert rule when it is made | there is no ClickHouse | the fork, see below |
+| **Conditions on a path into a log body that is JSON** | refused | Siglake has no such condition | Siglake, on its list, one of its larger items; then the fork |
+| **How long rows are kept** | not shown and not set by SigNoz's settings page; `siglake retention` does both | Siglake's reader does not say it over HTTP | showing it: Siglake, on its list, then the fork. Setting it over HTTP: not planned |
+| Metrics are slower than on stock | 1.3 to 3.1 times, up to 6.6 with eight at a time | labels are read at every point | Siglake: a number for each series, planned with its metrics query language; no release is set |
+| The service map and the exceptions are slower | 3 and 5 times, 14 and 17 with eight at a time | no table is made ahead for them | not on Siglake's list, not planned in the fork |
+| A record's own attributes are slow to read | up to 2.6 times, 10 with eight at a time | values are read where only names are asked for; large pages | Siglake: the first is on its list, the second is to be measured first |
+| A new record shows after 3 s | 1 s on stock | files are written, then committed, once a second each | not planned |
+| Columns and indexes for single attributes | refused; the list of them is empty | Siglake indexes all attributes, when the table is made that way | not planned: there is nothing to choose |
+| The cost meter and audit logs | refused | they read ClickHouse tables of their own, which the fork has no counterpart for | not planned |
+| A service's operations follow the spans' own time | operations of spans sent late are listed under when they began | Siglake has no time of arrival | not on its list |
+| One metric stored under two names | 500, behind an experimental switch that is off by default | a fault in Siglake's reader, in its release 1.0.1 too | Siglake, on its list |
+| SigNoz's experimental JSON columns (`use_json_body`, span attributes as JSON) | answers as if they were off | not built | the fork, if SigNoz turns them on by default |
+| The values of every field at once (`/api/v1/fields/values` without a name) | refused | not built | the fork, small |
+| A name that no record has is not looked for inside JSON bodies | the answer carries a warning | as for conditions on a JSON body | with it |
+| Telemetry that is in ClickHouse already | stays there | there is no tool that moves it | not planned |
+| More than one machine | not tried | | the plan below |
+
+**ClickHouse SQL.** Refused today, with an error that says so. A translator into Siglake's SQL for the common part of such
+queries is being assessed. Nothing of it is built.
+
+## The plan
+
+In order. Small is a day or two for one engineer, medium one to three weeks, large more.
+
+| | what | size |
+|--:|---|---|
+| 1 | Siglake 1.0.2, when it is released: build on it, run every suite and every timing again, and replace the figures on this page | small |
+| 2 | Follow SigNoz's releases. From v0.156.0 to v0.157.0 it took one conflict (`go.mod`), four changed interfaces and about 140 lines | small, each time |
+| 3 | A deployment on several machines, tables in an object store, under load for days | medium |
+| 4 | Conditions on JSON bodies, once Siglake has them. They are most of the questions about telemetry itself that the tests see refused | medium |
+| 5 | Showing how long rows are kept, once Siglake's reader says it | small |
+| 6 | Menus from Siglake's own list of attribute names, once it has one, in place of the fork's | small |
+| 7 | ClickHouse SQL, the part of it that can be translated faithfully | being assessed |
+| 8 | Metrics by a number for each series, once Siglake has it | medium |
+
+## Build and run
+
+With Docker, from the root of the checkout. The first command builds this fork's server into SigNoz's released community
+image, whose web pages are used as they are.
+
+```bash
+docker build -f deploy/siglake/Dockerfile -t signoz-on-siglake:v0.157.0 .
+docker build -f deploy/Dockerfile -t siglake:dev \
+  https://github.com/siglake/siglake.git#d6cdb029e198a12784ccdcd806b364c0f3dd3eab
+docker compose -f deploy/siglake/compose.yaml up --detach
+```
+
+SigNoz is then at <http://localhost:8080> and takes OTLP at ports 4317 (gRPC) and 4318 (HTTP).
+`docker compose -f deploy/siglake/compose.yaml down --volumes` takes it all away again, the telemetry included.
+
+The second command builds Siglake at the commit that the figures and the tests on this page are of. The compose file also
+came up on the released Siglake 1.0.1, without that command and with
+`SIGLAKE_IMAGE=ghcr.io/siglake/siglake:1.0.1` set, and logs, spans and points sent to it showed.
+
+The settings, as environment variables of SigNoz's server or as keys of its configuration file (`conf/example.yaml`):
+
+| | default | |
+|---|---|---|
+| `SIGNOZ_TELEMETRYSTORE_PROVIDER` | `clickhouse` | `siglake` for this fork's store |
+| `SIGNOZ_TELEMETRYSTORE_SIGLAKE_ENDPOINT` | `http://localhost:7280` | the address of Siglake's reader |
+| `SIGNOZ_TELEMETRYSTORE_SIGLAKE_WORKSPACE` | `default` | the workspace whose tables are shown |
+| `SIGNOZ_TELEMETRYSTORE_SIGLAKE_TOKEN` | | a token of the reader's, where it has tokens |
+| `SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__TTL` | `1m` | how long names that were found are kept |
+| `SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__LOOKBACK` | `24h` | how far back names are read at the start |
+
+The compose file is for a trial on one machine. For more than that, Siglake's
+[docs/running.md](https://github.com/siglake/siglake/blob/main/docs/running.md) says how its roles are run apart, with an
+object store, tokens and Kubernetes.
+
+Without Docker, `go build -C cmd/community -tags timetzdata` builds the server as it builds SigNoz's.
+
+## Measuring it again
+
+- **The telemetry.** `go run ./tests/siglake/loadgen -to http://127.0.0.1:4318 -workers 12`, with these flags in turn. The
+  same flags make the same records.
+  - `-kind logs -rows 100000000 -span 24h -start 2026-12-21T12:00:00Z`
+  - `-kind traces -rows 48000000 -span 24h -start 2026-12-21T12:00:00Z`
+  - `-kind metrics -series 1000000 -span 2h -start 2026-12-22T10:00:00Z`
+- **The comparison:** `tests/siglake/README.md`.
+- **The timings.** The script that asks the 33 questions, and the containers and settings that stock was run with, are not
+  in this repository yet. What each question asks is in its name.
