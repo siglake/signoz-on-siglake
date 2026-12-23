@@ -64,16 +64,28 @@ TABLES = {
 }
 
 
+def started(client, image: str, name: str, **settings):
+    """A container of this name, which has no older one. The port that Docker chooses for it may be taken by a connection of
+    the tests' own before it is bound: then it chooses again."""
+    for tries in reversed(range(5)):
+        try:
+            return client.containers.run(image, name=name, detach=True, **settings)
+        except docker.errors.APIError as error:
+            if not tries or "address already in use" not in str(error):
+                raise
+            client.containers.get(name).remove(force=True)
+
+
 def collector(client, name: str, network, config: pathlib.Path, environment: dict[str, str]) -> str:
     """The OTLP address of SigNoz's own collector, started anew."""
     try:
         client.containers.get(name).remove(force=True)
     except docker.errors.NotFound:
         pass
-    container = client.containers.run(
+    container = started(
+        client,
         COLLECTOR,
-        name=name,
-        detach=True,
+        name,
         entrypoint="/bin/sh",
         command=["-c", "/signoz-otel-collector --config=/etc/collector.yaml"],
         environment=environment,
@@ -178,10 +190,10 @@ class Arm:
                 file.unlink()
         self.servers += 1
         settings = SETTINGS | {"SIGNOZ_SQLSTORE_SQLITE_PATH": "/state/signoz.db"} | self.environment() | {k: str(v) for k, v in (overrides or {}).items()}
-        container = self.docker.containers.run(
+        container = started(
+            self.docker,
             self.image,
-            name=name,
-            detach=True,
+            name,
             environment={k: v.lower() if v in ("True", "False") else v for k, v in settings.items()},
             volumes={str(state): {"bind": "/state", "mode": "rw"}},
             network=self.network.id,
