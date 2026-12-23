@@ -54,10 +54,8 @@ func (q *question) buckets(ctx context.Context) (string, error) {
 	short := qbtypes.CanShortCircuitDelta(q.agg)
 	series := []string{"t"}
 	if !short {
-		for i, column := range identity {
-			columns = append(columns, fmt.Sprintf("%s as s%d", column, i))
-			series = append(series, fmt.Sprintf("s%d", i))
-		}
+		columns = append(columns, seriesText+" as s")
+		series = append(series, "s")
 	}
 	points, err := bare.rows(ctx, part, columns)
 	if err != nil {

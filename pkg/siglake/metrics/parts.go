@@ -322,6 +322,19 @@ var identity = func() []string {
 	return append(columns, "scope_name", "scope_version", "scope_schema_url")
 }()
 
+// seriesText is identity as one text, by which rows are put together in half the time that the columns take. Its parts
+// are kept apart by the control characters that ASCII has for that.
+var seriesText = func() string {
+	var each []string
+	for i, column := range identity {
+		if i < len(identity)-3 { // a map
+			column = fmt.Sprintf("array_to_string(map_keys(%[1]s), chr(31), chr(28)) || chr(29) || array_to_string(map_values(%[1]s), chr(31), chr(28))", column)
+		}
+		each = append(each, fmt.Sprintf("coalesce(%s, '')", column))
+	}
+	return strings.Join(each, " || chr(30) || ")
+}()
+
 // BoundName is a bucket's bound as SigNoz's collector writes it.
 func BoundName(bound float64) string { return strconv.FormatFloat(bound, 'f', -1, 64) }
 

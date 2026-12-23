@@ -30,6 +30,8 @@ type Summarized struct {
 	Names   []string
 	Filter  string
 	Options sqlgen.FilterOptions
+	// Rough: the points are counted and the series are not, which is the most of the work. Series is then only not zero.
+	Rough bool
 }
 
 // kindName is SigNoz's type of a metric of the rows that Summaries makes, by its name's end.
@@ -48,13 +50,6 @@ func Summaries(ctx context.Context, asks store.Store, q Summarized) ([]Summary, 
 	if len(q.Names) > 0 {
 		conds = append(conds, NamedIn(StoredNames(q.Names...)))
 	}
-	// First the series, which are many times fewer than the points.
-	by := "metric_name, metric_type, aggregation_temporality, is_monotonic, " + strings.Join(identity, ", ")
-	series := fmt.Sprintf(`select %[1]s, count(*)%[2]s as n, count(sum) as sums, count(sum)%[2]s as n_sums, count(min) as leasts, count(min)%[2]s as n_leasts, count(max) as mosts, count(max)%[2]s as n_mosts,
- coalesce(max(cardinality(explicit_bounds)), 0) + 1 as buckets, coalesce(sum(cardinality(explicit_bounds) + 1)%[2]s, 0) as n_buckets, coalesce(max(cardinality(quantile_values)), 0) as quantiles, coalesce(sum(cardinality(quantile_values))%[2]s, 0) as n_quantiles,
- max(timestamp_ns) as last from %[3]s where %[4]s group by %[1]s`, by, counted, asks.Table("metrics"), strings.Join(conds, " and "))
-	named := fmt.Sprintf(`select *, unnest(case metric_type when 'histogram' then make_array('.count', '.sum', '.min', '.max', '.bucket') when 'summary' then make_array('.count', '.sum', '.quantile')
- when 'exponential_histogram' then make_array('.count', '.sum', '.min', '.max', '') else make_array('') end) as suffix from (%s)`, series)
 	meets := "true"
 	if q.Filter != "" {
 		source := summed{Source{
@@ -71,9 +66,30 @@ func Summaries(ctx context.Context, asks store.Store, q Summarized) ([]Summary, 
 			return nil, err
 		}
 		if filter.SQL != "" {
-			meets = "(" + filter.SQL + ")"
+			// What does not ask which of a histogram's metrics it is holds for the point as it does for the series.
+			if strings.Contains(filter.SQL, "suffix") {
+				meets, q.Rough = "("+filter.SQL+")", false
+			} else {
+				conds = append(conds, "("+filter.SQL+")")
+			}
 		}
 	}
+	// First the series, which are many times fewer than the points.
+	by := "metric_name, metric_type, aggregation_temporality, is_monotonic"
+	held := ""
+	switch {
+	case q.Rough:
+	case meets == "true":
+		by += ", " + seriesText
+	default: // which asks for what a series has
+		held = ", " + strings.Join(identity, ", ")
+		by += held
+	}
+	series := fmt.Sprintf(`select metric_name, metric_type, aggregation_temporality, is_monotonic%[5]s, count(*)%[2]s as n, count(sum) as sums, count(sum)%[2]s as n_sums, count(min) as leasts, count(min)%[2]s as n_leasts, count(max) as mosts, count(max)%[2]s as n_mosts,
+ coalesce(max(cardinality(explicit_bounds)), 0) + 1 as buckets, coalesce(sum(cardinality(explicit_bounds) + 1)%[2]s, 0) as n_buckets, coalesce(max(cardinality(quantile_values)), 0) as quantiles, coalesce(sum(cardinality(quantile_values))%[2]s, 0) as n_quantiles,
+ max(timestamp_ns) as last from %[3]s where %[4]s group by %[1]s`, by, counted, asks.Table("metrics"), strings.Join(conds, " and "), held)
+	named := fmt.Sprintf(`select *, unnest(case metric_type when 'histogram' then make_array('.count', '.sum', '.min', '.max', '.bucket') when 'summary' then make_array('.count', '.sum', '.quantile')
+ when 'exponential_histogram' then make_array('.count', '.sum', '.min', '.max', '') else make_array('') end) as suffix from (%s)`, series)
 	asked, err := asks.Ask(ctx, fmt.Sprintf(`select name, cast(sum(s) as bigint) as series, cast(sum(p) as bigint) as samples, max(last) as last from (select metric_name || suffix as name, last,
  case suffix when '.bucket' then buckets when '.quantile' then quantiles when '.min' then least(leasts, 1) when '.max' then least(mosts, 1) when '.sum' then case metric_type when 'summary' then 1 else least(sums, 1) end else 1 end as s,
  case suffix when '.bucket' then n_buckets when '.quantile' then n_quantiles when '.min' then n_leasts when '.max' then n_mosts when '.sum' then case metric_type when 'summary' then n else n_sums end

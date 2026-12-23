@@ -336,6 +336,9 @@ var spans = map[string]uint64{
 // begun and ended. That one is not there is not kept.
 func (m *metadata) named(ctx context.Context, start, end uint64, names []string) (map[string][]metrics.Named, error) {
 	return m.told.Of(fmt.Sprintf("%d %d %q", start, end, names), func() (map[string][]metrics.Named, bool, error) {
+		stored := metrics.StoredNames(names...)
+		sort.Strings(stored)
+		metrics.LabelsSoon(m.asks, stored) // a question about a metric asks for these next
 		found, err := m.namedNow(ctx, start, end, names)
 		all := true
 		for _, name := range names {

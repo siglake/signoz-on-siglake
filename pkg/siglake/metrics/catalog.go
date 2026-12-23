@@ -179,25 +179,35 @@ func readLabels(ctx context.Context, asks store.Store, conds []string, into map[
 	for _, cond := range conds {
 		where += " and " + cond
 	}
-	var each []string
-	for i, s := range sets {
-		for j, m := range s.set.Maps() {
-			each = append(each, fmt.Sprintf("select distinct %d as s, %d as m, metric_name, metric_type, k from (select metric_name, metric_type, unnest(map_keys(%s)) as k from %s%s)", i, j, m, asks.Table("metrics"), where))
+	// The points of a metric have few different lists of labels: one reading gives them all.
+	selects := []string{"metric_name", "metric_type"}
+	var found []Labelled
+	for _, s := range sets {
+		for i, m := range s.set.Maps() {
+			selects = append(selects, fmt.Sprintf("map_keys(%s) as k%d", m, len(found)))
+			found = append(found, Labelled{Context: s.context, Type: sentAs[i]})
 		}
 	}
-	asked, err := asks.Ask(ctx, strings.Join(each, " union all "))
+	labels, name, kind := make([][]string, len(found)), "", ""
+	places := []any{&name, &kind}
+	for i := range labels {
+		places = append(places, &labels[i])
+	}
+	asked, err := asks.Ask(ctx, fmt.Sprintf("select distinct %s from %s%s", strings.Join(selects, ", "), asks.Table("metrics"), where))
 	if err != nil {
 		return err
 	}
 	defer asked.Close()
 	for asked.Next() {
-		var s, m int
-		var l Labelled
-		if err := asked.Scan(&s, &m, &l.Name, &l.Kind, &l.Label); err != nil {
+		if err := asked.Scan(places...); err != nil {
 			return err
 		}
-		l.Context, l.Type = sets[s].context, sentAs[m]
-		into[l] = true
+		for i, l := range found {
+			l.Name, l.Kind = name, kind
+			for _, l.Label = range labels[i] {
+				into[l] = true
+			}
+		}
 	}
 	return asked.Err()
 }
@@ -205,7 +215,14 @@ func readLabels(ctx context.Context, asks store.Store, conds []string, into map[
 // Labels are the labels of the metrics that the table has under the stored names, of all when there are none. They
 // are kept for each such list of names.
 func Labels(ctx context.Context, asks store.Store, stored []string) (map[Labelled]bool, error) {
-	kept := asks.Shared("labels of "+strings.Join(stored, "\x00"), func() any {
+	return labelsOf(asks, stored).All(ctx)
+}
+
+// LabelsSoon has them read beside whoever is going to ask for them.
+func LabelsSoon(asks store.Store, stored []string) { labelsOf(asks, stored).Begin() }
+
+func labelsOf(asks store.Store, stored []string) *store.Kept[Labelled, bool] {
+	return asks.Shared("labels of "+strings.Join(stored, "\x00"), func() any {
 		k := &store.Kept[Labelled, bool]{Keeping: asks.Keeping()}
 		k.Read = func(ctx context.Context, from time.Time, into map[Labelled]bool) error {
 			conds := From(from)
@@ -216,7 +233,6 @@ func Labels(ctx context.Context, asks store.Store, stored []string) (map[Labelle
 		}
 		return k
 	}).(*store.Kept[Labelled, bool])
-	return kept.All(ctx)
 }
 
 // Has reports whether SigNoz's metric is made of the stored one, and with which suffix.

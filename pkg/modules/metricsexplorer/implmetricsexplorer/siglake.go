@@ -206,13 +206,13 @@ func (m *inSiglake) filter(ctx context.Context, orgID valuer.UUID, filter *qbtyp
 	return metrics.FilterOf(ctx, orgID, m.telemetryMetadataStore, m.fl, m.logger, expression, start, end)
 }
 
-func (m *inSiglake) summaries(ctx context.Context, orgID valuer.UUID, filter *qbtypes.Filter, start, end int64) ([]metrics.Summary, bool, error) {
+func (m *inSiglake) summaries(ctx context.Context, orgID valuer.UUID, filter *qbtypes.Filter, start, end int64, rough bool, names ...string) ([]metrics.Summary, bool, error) {
 	expression, options, err := m.filter(ctx, orgID, filter, start, end)
 	if err != nil {
 		return nil, false, err
 	}
 	from, to := window(start, end)
-	found, err := metrics.Summaries(ctx, m.asks, metrics.Summarized{Start: uint64(start) * milli, End: uint64(end)*milli + milli - 1, SeriesFrom: from, SeriesTo: to, Filter: expression, Options: options})
+	found, err := metrics.Summaries(ctx, m.asks, metrics.Summarized{Start: uint64(start) * milli, End: uint64(end)*milli + milli - 1, SeriesFrom: from, SeriesTo: to, Names: names, Filter: expression, Options: options, Rough: rough})
 	return found, expression != "", err
 }
 
@@ -224,7 +224,9 @@ func (m *inSiglake) GetStats(ctx context.Context, orgID valuer.UUID, req *metric
 	if err != nil {
 		return nil, err
 	}
-	found, _, err := m.summaries(ctx, orgID, req.Filter, req.Start, req.End)
+	// The page is known from the points alone where it is of the metrics of most points: only its series are counted.
+	rough := column != sqlColumnTimeSeries
+	found, _, err := m.summaries(ctx, orgID, req.Filter, req.Start, req.End, rough)
 	if err != nil {
 		return nil, err
 	}
@@ -253,6 +255,19 @@ func (m *inSiglake) GetStats(ctx context.Context, orgID valuer.UUID, req *metric
 	for i := range stats {
 		names[i] = stats[i].MetricName
 	}
+	if rough {
+		counted, _, err := m.summaries(ctx, orgID, req.Filter, req.Start, req.End, false, names...)
+		if err != nil {
+			return nil, err
+		}
+		series := make(map[string]uint64, len(counted))
+		for _, one := range counted {
+			series[one.Name] = one.Series
+		}
+		for i := range stats {
+			stats[i].TimeSeries = series[stats[i].MetricName]
+		}
+	}
 	metadata, err := m.GetMetricMetadataMulti(ctx, orgID, names)
 	if err != nil {
 		return nil, err
@@ -265,13 +280,13 @@ func (m *inSiglake) GetTreemap(ctx context.Context, orgID valuer.UUID, req *metr
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	found, filtered, err := m.summaries(ctx, orgID, req.Filter, req.Start, req.End)
+	found, filtered, err := m.summaries(ctx, orgID, req.Filter, req.Start, req.End, false)
 	if err != nil {
 		return nil, err
 	}
 	all := found
 	if filtered { // a share is of all there is
-		if all, _, err = m.summaries(ctx, orgID, nil, req.Start, req.End); err != nil {
+		if all, _, err = m.summaries(ctx, orgID, nil, req.Start, req.End, false); err != nil {
 			return nil, err
 		}
 	}

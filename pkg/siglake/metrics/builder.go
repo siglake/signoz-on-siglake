@@ -269,19 +269,14 @@ func (q *question) points(ctx context.Context) (sql string, series []string, err
 			label = "label"
 		}
 		columns := []string{sqlgen.Bin(q.step) + " as ts", "timestamp_ns as at", part.Value() + " as v", fmt.Sprintf("cast(%s as int) as t", part.temporality)}
-		series = nil
-		for j, column := range identity {
-			columns = append(columns, fmt.Sprintf("%s as s%d", column, j))
-			series = append(series, fmt.Sprintf("s%d", j))
-		}
-		columns = append(columns, label+" as label", fmt.Sprintf("%d as metric", metric[part.Name]))
+		columns = append(columns, seriesText+" as s", label+" as label", fmt.Sprintf("%d as metric", metric[part.Name]))
 		one, err := q.rows(ctx, part, columns)
 		if err != nil {
 			return "", nil, err
 		}
 		each = append(each, one)
 	}
-	series = append(series, "label", "t")
+	series = []string{"s", "label", "t"}
 	if len(metric) > 1 {
 		series = append(series, "metric")
 	}

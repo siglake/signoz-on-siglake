@@ -3,8 +3,10 @@ package metrics
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
+	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	"github.com/SigNoz/signoz/pkg/siglake/store"
 )
@@ -17,6 +19,14 @@ type Series struct {
 	At     []int64
 	Values []float64
 	Flags  []int64
+}
+
+func (s *Series) Len() int           { return len(s.At) }
+func (s *Series) Less(i, j int) bool { return s.At[i] < s.At[j] }
+func (s *Series) Swap(i, j int) {
+	s.At[i], s.At[j] = s.At[j], s.At[i]
+	s.Values[i], s.Values[j] = s.Values[j], s.Values[i]
+	s.Flags[i], s.Flags[j] = s.Flags[j], s.Flags[i]
 }
 
 // SeriesQuestion is the question for a part's series between two times: a row a series, with its points as lists.
@@ -52,7 +62,9 @@ func (q SeriesQuestion) SQL(asks store.Store) (string, []sqlgen.Out) {
 	if q.LastOf != "" {
 		sql = fmt.Sprintf("select %[1]s, max(at) as at, last_value(v order by at) as v, last_value(f order by at) as f from (%[2]s) group by %[1]s, b", series, sql)
 	}
-	sql = fmt.Sprintf("select %[1]s, array_agg(at order by at) as at, array_agg(v order by at) as v, array_agg(cast(f as bigint) order by at) as f from (%[2]s) group by %[1]s", series, sql)
+	// The three lists of a series are of one order, and which it is is no matter: put in order by Siglake they take
+	// it twice as long.
+	sql = fmt.Sprintf("select %[1]s, array_agg(at) as at, array_agg(v) as v, array_agg(cast(f as bigint)) as f from (%[2]s) group by %[1]s", series, sql)
 	if q.Limit > 0 {
 		sql += fmt.Sprintf(" limit %d", q.Limit)
 	}
@@ -81,6 +93,10 @@ func (q SeriesQuestion) Read(ctx context.Context, asks store.Store, each func(Se
 		if err := asked.Scan(&ofResource, &ofScope, &ofPoint, &scopeName, &scopeVersion, &scopeURL, &label, &temporality, &one.At, &one.Values, &one.Flags); err != nil {
 			return err
 		}
+		if len(one.Values) != len(one.At) || len(one.Flags) != len(one.At) {
+			return errors.NewInternalf(errors.CodeInternal, "a series of %d times has %d values", len(one.At), len(one.Values))
+		}
+		sort.Sort(&one)
 		add := func(labels map[string]string) {
 			for name, value := range labels {
 				one.Labels[name] = value
