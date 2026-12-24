@@ -831,6 +831,17 @@ func (q *querier) run(
 // executeWithCache executes a query using the bucket cache. sem limits how
 // many queries run at once for the whole request.
 func (q *querier) executeWithCache(ctx context.Context, orgID valuer.UUID, query qbtypes.Query, step qbtypes.Step, sem chan struct{}) (*qbtypes.Result, error) {
+	if asked, ok := query.(inSiglake); ok {
+		sem <- struct{}{}
+		kept, ok := asked.keptAs(ctx)
+		if !ok {
+			defer func() { <-sem }()
+			return query.Execute(ctx)
+		}
+		<-sem
+		query = kept
+	}
+
 	// Get cached data and missing ranges
 	cachedResult, missingRanges := q.bucketCache.GetMissRanges(ctx, orgID, query, step)
 

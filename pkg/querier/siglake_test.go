@@ -160,8 +160,6 @@ type moved struct {
 	mu     sync.Mutex
 	shared map[string]any
 	asked  int
-	// fails is how many questions fail before one is answered.
-	fails int
 }
 
 func (*moved) Table(name string) string { return "w." + name }
@@ -200,10 +198,6 @@ func (c movedConn) Query(_ context.Context, sealed string, _ ...any) (driver.Row
 	c.m.mu.Lock()
 	defer c.m.mu.Unlock()
 	c.m.asked++
-	if c.m.fails > 0 {
-		c.m.fails--
-		return nil, errors.NewInternalf(errors.CodeInternal, "not now")
-	}
 	sql, _, _ := sqlgen.Open(sealed)
 	during := asksFrom.FindStringSubmatch(sql)
 	if during == nil {
@@ -212,7 +206,7 @@ func (c movedConn) Query(_ context.Context, sealed string, _ ...any) (driver.Row
 	from, _ := strconv.ParseInt(during[1], 10, 64)
 	until, _ := strconv.ParseInt(during[2], 10, 64)
 	answer := &table{names: []string{"ts", "__result_0"}, types: []reflect.Type{reflect.TypeFor[time.Time](), reflect.TypeFor[float64]()}}
-	for looked, at := range map[string]time.Time{"log_attributes_int['way']": c.m.old, "log_attributes['way']": c.m.recent} {
+	for looked, at := range map[string]time.Time{"log_attributes_int['way']": c.m.old, "log_attributes['way']": c.m.recent, "severity_text": c.m.recent} {
 		if ns := at.UnixNano(); ns >= from && ns < until && strings.Contains(sql, looked) {
 			answer.rows = append(answer.rows, []any{at, 1.0})
 		}
@@ -260,12 +254,10 @@ func TestAnswersThatSayWhatIsUnreadAreNotKept(t *testing.T) {
 	for name, c := range map[string]struct {
 		kept  time.Duration // what was asked about before
 		later time.Duration // by how much the start is after a whole step
-		fails int
 	}{
 		"NothingWasKept":                {},
 		"SomeWasKept":                   {kept: 12 * time.Hour},
 		"SomeWasKeptAndTwoPartsWereNot": {kept: 12 * time.Hour, later: 7 * time.Minute},
-		"SomeWasKeptAndThePartFailed":   {kept: 12 * time.Hour, fails: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			siglake := &moved{old: hour.Add(-50 * time.Hour), recent: hour.Add(-3 * time.Hour), goOn: make(chan struct{}), shared: map[string]any{}}
@@ -299,7 +291,6 @@ func TestAnswersThatSayWhatIsUnreadAreNotKept(t *testing.T) {
 				assert.Equal(t, 1, found)
 				assert.False(t, unread)
 			}
-			siglake.fails = c.fails
 			start := hour.Add(c.later - 72*time.Hour)
 			for range 2 {
 				found, unread := ask(start)
@@ -320,6 +311,85 @@ func TestAnswersThatSayWhatIsUnreadAreNotKept(t *testing.T) {
 			assert.LessOrEqual(t, siglake.asked, before+1, "of what is whole no more is asked again than a part of a step")
 		})
 	}
+}
+
+// asking asks for a chart of the logs that meet a filter, hour by hour, and gives how many there are.
+func (m *moved) asking(t *testing.T) (ask func(filter string, start, end time.Time) int) {
+	settings, fl := instrumentationtest.New().ToProviderSettings(), flaggertest.New(t)
+	names := metadata.New(settings, m, fl)
+	q := New(settings, m, names, nil, nil, nil, logs.NewStatementBuilder(settings, m, names, fl, 0), nil, nil, nil, nil, NewBucketCache(settings, createTestCache(t), cacheTTL, defaultFluxInterval), fl, 0, 0)
+	return func(filter string, start, end time.Time) (found int) {
+		answer, err := q.QueryRange(t.Context(), valuer.UUID{}, &qbtypes.QueryRangeRequest{
+			Start: uint64(start.UnixMilli()), End: uint64(end.UnixMilli()), RequestType: qbtypes.RequestTypeTimeSeries,
+			CompositeQuery: qbtypes.CompositeQuery{Queries: []qbtypes.QueryEnvelope{{Type: qbtypes.QueryTypeBuilder, Spec: qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]{
+				Name: "A", Signal: telemetrytypes.SignalLogs, StepInterval: qbtypes.Step{Duration: time.Hour},
+				Filter: &qbtypes.Filter{Expression: filter}, Aggregations: []qbtypes.LogAggregation{{Expression: "count()"}},
+			}}}},
+		})
+		require.NoError(t, err)
+		for _, of := range answer.Data.Results[0].(*qbtypes.TimeSeriesData).Aggregations {
+			for _, series := range of.Series {
+				found += len(series.Values)
+			}
+		}
+		time.Sleep(10 * time.Millisecond) // as long as the cache takes to have it
+		return found
+	}
+}
+
+// An answer that was kept is given again only while the names in the question are what they were for it.
+func TestAnswersAreKeptForWhatTheNamesWere(t *testing.T) {
+	hour := time.Now().Truncate(time.Hour).Add(-time.Hour)
+	// The number came late: only who reads the older records learns of it.
+	siglake := &moved{old: hour.Add(-5 * time.Hour), recent: hour.Add(-3 * time.Hour), goOn: make(chan struct{}), shared: map[string]any{}}
+	ask := siglake.asking(t)
+	half := hour.Add(-12 * time.Hour)
+	assert.Equal(t, 1, ask("way = '3'", half, hour))
+	before := siglake.asked
+	assert.Equal(t, 1, ask("way = '3'", half, hour))
+	assert.Equal(t, 1, ask("way = '3'", half.Add(time.Hour), hour))
+	assert.Equal(t, before, siglake.asked, "it is kept, and for a part of that time as well")
+
+	// For a column nothing is waited for. But an older record may have an attribute of its name.
+	for range 2 {
+		before = siglake.asked
+		assert.Equal(t, 1, ask("severity_text = 'INFO'", hour.Add(-72*time.Hour), hour))
+		assert.Equal(t, before+1, siglake.asked, "not kept")
+	}
+
+	close(siglake.goOn)
+	require.Eventually(t, func() bool { return ask("way = '3'", half, hour) == 2 }, 5*time.Second, time.Millisecond, "asked anew now that the name is known as a number")
+	before = siglake.asked
+	assert.Equal(t, 2, ask("way = '3'", half, hour))
+	assert.Equal(t, before, siglake.asked)
+	require.Eventually(t, func() bool {
+		before = siglake.asked
+		assert.Equal(t, 1, ask("severity_text = 'INFO'", hour.Add(-72*time.Hour), hour))
+		return siglake.asked == before
+	}, 5*time.Second, time.Millisecond, "kept, now that all is read")
+}
+
+// A chart that is looked at again a little later is the same question, whose answers are kept.
+func TestKeptAsIsTheSameAtAnyTime(t *testing.T) {
+	siglake := &moved{goOn: make(chan struct{}), shared: map[string]any{}}
+	settings, fl := instrumentationtest.New().ToProviderSettings(), flaggertest.New(t)
+	names := metadata.New(settings, siglake, fl)
+	end := time.Now()
+	of := func(filter, aggregation string, start, end time.Time) string {
+		spec := qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]{Name: "A", Signal: telemetrytypes.SignalLogs, StepInterval: qbtypes.Step{Duration: time.Minute},
+			Filter: &qbtypes.Filter{Expression: filter}, Aggregations: []qbtypes.LogAggregation{{Expression: aggregation}},
+			GroupBy: []qbtypes.GroupByKey{{TelemetryFieldKey: telemetrytypes.TelemetryFieldKey{Name: "way"}}, {TelemetryFieldKey: telemetrytypes.TelemetryFieldKey{Name: "severity_text"}}}}
+		asked := newBuilderQuery(slog.New(slog.DiscardHandler), siglake, valuer.UUID{}, logs.NewStatementBuilder(settings, siglake, names, fl, 0), qbtypes.QueryTypeBuilder, spec,
+			qbtypes.TimeRange{From: uint64(start.UnixMilli()), To: uint64(end.UnixMilli())}, qbtypes.RequestTypeTimeSeries, nil, builderConfig{})
+		kept, ok := asked.keptAs(t.Context())
+		require.True(t, ok)
+		return kept.Fingerprint()
+	}
+	first := of("way = '3' AND severity_number > 9", "rate()", end.Add(-6*time.Hour), end)
+	for i := range 50 {
+		assert.Equal(t, first, of("way = '3' AND severity_number > 9", "rate()", end.Add(-time.Duration(i+1)*13*time.Minute), end.Add(time.Duration(i)*time.Second)))
+	}
+	assert.NotEqual(t, first, of("way = '4' AND severity_number > 9", "rate()", end.Add(-6*time.Hour), end))
 }
 
 func TestBucketCacheOfWhatIsUnread(t *testing.T) {

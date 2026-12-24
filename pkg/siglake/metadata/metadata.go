@@ -199,7 +199,8 @@ func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKey
 	if err != nil {
 		return nil, false, false, err
 	}
-	if len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool { return !r.isStatic(name) || slices.Contains(filtered, name) }) {
+	// Who glances is told all the same: more of the names may be known soon.
+	if len(names) > 0 && !store.Glances(ctx) && !slices.ContainsFunc(names, func(name string) bool { return !r.isStatic(name) || slices.Contains(filtered, name) }) {
 		whole = true
 	}
 	limit := 0

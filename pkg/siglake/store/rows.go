@@ -31,6 +31,13 @@ type rows struct {
 	over        error
 }
 
+// none is an answer without rows.
+type none struct{ driver.Rows }
+
+func (none) Next() bool   { return false }
+func (none) Err() error   { return nil }
+func (none) Close() error { return nil }
+
 type column struct {
 	sqlgen.Out
 	first int

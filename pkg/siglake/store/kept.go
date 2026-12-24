@@ -26,6 +26,22 @@ type Keeping struct {
 // Lately is the time to ask from where a question says none.
 var Lately time.Time
 
+type glance struct{}
+
+// Glance is for who looks at what is known now, as at the names that a question is made with and not the question itself:
+// nothing is waited for but what is newest, which is left where it cannot be read, an answer of less than all says so, and Ask
+// asks nothing and gives no rows.
+func Glance(ctx context.Context) context.Context { return context.WithValue(ctx, glance{}, true) }
+
+// Glances reports whether that is so.
+func Glances(ctx context.Context) bool {
+	glances, _ := ctx.Value(glance{}).(bool)
+	return glances
+}
+
+// reads is for a reading of what is newest, which is done at a glance as well.
+func reads(ctx context.Context) context.Context { return context.WithValue(ctx, glance{}, false) }
+
 // Since is the time of a number of nanoseconds, and Lately where that is none.
 func Since(nanos uint64) time.Time {
 	if nanos == 0 {
@@ -212,7 +228,10 @@ func (k *Kept[K, V]) lately(ctx context.Context, asked time.Time) (map[K]V, erro
 	} else if k.TTL < time.Second && !asked.IsZero() && asked.Before(from) {
 		since, from = asked, asked
 	}
-	if err := k.Read(ctx, from, time.Time{}, known); err != nil {
+	if err := k.Read(reads(ctx), from, time.Time{}, known); err != nil {
+		if keeps && Glances(ctx) {
+			return k.found, nil
+		}
 		return nil, err
 	}
 	if !keeps {
@@ -247,6 +266,9 @@ func (k *Kept[K, V]) back(ctx context.Context, from time.Time, enough func(map[K
 	wait := longestWait
 	if ends, ok := ctx.Deadline(); ok {
 		wait = min(wait, time.Until(ends)/2)
+	}
+	if Glances(ctx) {
+		wait = 0
 	}
 	waited := time.NewTimer(wait)
 	defer waited.Stop()
@@ -335,7 +357,7 @@ func (k *Kept[K, V]) Having(ctx context.Context, from time.Time, has func(map[K]
 	if found, err = k.lately(ctx, from); err != nil || k.TTL < time.Second {
 		return found, err == nil, err
 	}
-	if !has(found) {
+	if !has(found) && !Glances(ctx) {
 		if found, err = k.newest(ctx); err != nil {
 			return nil, false, err
 		}

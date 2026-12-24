@@ -38,6 +38,8 @@ type builderQuery[T any] struct {
 	kind   qbtypes.RequestType
 
 	builderConfig builderConfig
+	// names is what the names in it are in Siglake, see keptAs.
+	names string
 }
 
 var _ qbtypes.Query = (*builderQuery[any])(nil)
@@ -200,6 +202,10 @@ func (q *builderQuery[T]) Fingerprint() string {
 
 	if q.spec.ShiftBy != 0 {
 		parts = append(parts, fmt.Sprintf("shiftby=%d", q.spec.ShiftBy))
+	}
+
+	if q.names != "" {
+		parts = append(parts, "names="+q.names)
 	}
 
 	return strings.Join(parts, "&")

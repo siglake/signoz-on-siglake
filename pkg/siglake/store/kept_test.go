@@ -5,6 +5,8 @@ import (
 	"context"
 	"log/slog"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/SigNoz/signoz/pkg/errors"
+	"github.com/SigNoz/signoz/pkg/siglake/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -403,6 +406,77 @@ func TestKeptWaitsOnWhereWhatCameLateFailed(t *testing.T) {
 	done(t, k)
 	assert.Contains(t, said.String(), "was not read")
 	assert.Contains(t, said.String(), "out of memory")
+}
+
+func TestKeptAtAGlance(t *testing.T) {
+	now, r, goOn := time.Now(), &readings{}, make(chan struct{})
+	gone := false
+	r.fails = func(_, until time.Time) error {
+		if !until.IsZero() {
+			<-goOn
+		}
+		if gone {
+			return errors.NewInternalf(errors.CodeInternal, "not there")
+		}
+		return nil
+	}
+	k := &Kept[string, bool]{Keeping: Keeping{TTL: time.Hour, Lookback: 24 * time.Hour}, Read: r.of(records{"new": now.Add(-time.Hour), "old": now.Add(-50 * time.Hour)})}
+	week, begun := now.Add(-7*24*time.Hour), time.Now()
+	for name, from := range map[string]time.Time{"new": Lately, "none": now.Add(-23 * time.Hour)} {
+		found, whole, err := k.Having(Glance(t.Context()), from, has(name))
+		require.NoError(t, err)
+		assert.True(t, whole)
+		assert.Equal(t, map[string]bool{"new": true}, found)
+	}
+	assert.Len(t, r.all(), 1, "what is newer is not looked for")
+	found, whole, err := k.Having(Glance(t.Context()), week, has("old"))
+	require.NoError(t, err)
+	assert.False(t, whole)
+	assert.Equal(t, map[string]bool{"new": true}, found)
+	_, err = k.All(Glance(t.Context()), week)
+	assert.True(t, errors.Asc(err, CodeReading), "%v", err)
+	assert.Less(t, time.Since(begun), time.Second, "nothing is waited for")
+	close(goOn)
+	require.Eventually(t, func() bool {
+		found, whole, err := k.Having(Glance(t.Context()), week, has("old"))
+		return err == nil && whole && found["old"]
+	}, 5*time.Second, time.Millisecond, "but it is read")
+
+	done(t, k)
+	gone, k.at = true, k.at.Add(-2*time.Hour)
+	_, _, err = k.Having(t.Context(), Lately, has("new"))
+	require.Error(t, err)
+	found, whole, err = k.Having(Glance(t.Context()), week, has("new"))
+	require.NoError(t, err)
+	assert.True(t, whole)
+	assert.Equal(t, map[string]bool{"new": true, "old": true}, found, "what is known is known where nothing can be read")
+}
+
+// To make a statement some more is asked than names: the bounds of a histogram, which groups lead. At a glance it is not.
+func TestAskAtAGlance(t *testing.T) {
+	asked := 0
+	reader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked++
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer reader.Close()
+	asks, err := client.New(client.Config{Endpoint: reader.URL})
+	require.NoError(t, err)
+	s := &store{client: asks}
+	given, err := s.Ask(Glance(t.Context()), "select 1")
+	require.NoError(t, err)
+	assert.False(t, given.Next())
+	require.NoError(t, given.Err())
+	require.NoError(t, given.Close())
+	assert.Zero(t, asked)
+
+	k := &Kept[string, bool]{Keeping: Keeping{TTL: time.Hour}, Read: func(ctx context.Context, _, _ time.Time, _ map[string]bool) error {
+		_, err := s.Ask(ctx, "select 1")
+		return err
+	}}
+	_, err = k.All(Glance(t.Context()), Lately)
+	require.Error(t, err)
+	assert.Equal(t, 1, asked, "but the names are")
 }
 
 func TestTold(t *testing.T) {

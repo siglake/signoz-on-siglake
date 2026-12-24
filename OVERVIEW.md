@@ -374,10 +374,11 @@ its name, or a metric searched for, and not found. A reading that fails is tried
 that only such records have is missing from the menus and lists, without a warning, and a filter on it looks among a
 record's own attributes only, with a warning. Where other records have the name too, as another type or as the
 resource's, there is no warning. SigNoz keeps the points of a chart in its result cache, for a week if
-`querier.cache_ttl` says nothing else, and such an answer among them: a chart that was asked for too early can be wrong
-about those records for as long. Who opens a list without searching for the name does not make it come sooner. Names in
-records that came more than a day late are found after the server's next start, by a question about their time. If each
-record had its time of arrival none of this would be needed. Siglake has none yet.
+`querier.cache_ttl` says nothing else. There an answer is kept for what the names in the question were when it was
+given. When a late one is found the question is another to the cache and is asked anew, so that a chart that was asked
+for too early is wrong only until then. Who opens a list without searching for the name does not make it come sooner.
+Names in records that came more than a day late are found after the server's next start, by a question about their time.
+If each record had its time of arrival none of this would be needed. Siglake has none yet.
 
 **Menus without a time.** The search box of an explorer asks which names there are and which values one of them has, and
 the pickers of a metric ask which metrics there are. None of them says for what time. The fork answers with the names

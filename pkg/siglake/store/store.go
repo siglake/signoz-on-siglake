@@ -97,6 +97,9 @@ func (s *store) Shared(name string, make func() any) any {
 }
 
 func (s *store) Ask(ctx context.Context, sql string) (driver.Rows, error) {
+	if Glances(ctx) {
+		return none{}, nil
+	}
 	return s.Query(ctx, sqlgen.Seal(sql, nil))
 }
 

@@ -2,13 +2,17 @@ package querier
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"math"
+	"regexp"
+	"slices"
 	"time"
 
 	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/siglake/chsql"
+	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/telemetrystore"
 	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
@@ -63,6 +67,36 @@ func sizeOf(answer *qbtypes.VariableValuesResponse) int {
 		size += len(text) + 32
 	}
 	return size
+}
+
+// inSiglake is a question that is made SQL with the names that the records are known to have.
+type inSiglake interface {
+	keptAs(ctx context.Context) (as qbtypes.Query, ok bool)
+}
+
+// moments are the times in a statement, in milliseconds and in nanoseconds.
+var moments = regexp.MustCompile(`\d{13,}`)
+
+// keptAs gives a question as its answers are kept, false where they are not. ClickHouse is told of a name with the first record
+// that has it. Here it is found a while after a record that came late, and that it is the resource's too, or was sent as
+// another type, perhaps never where a record is older than what was read. An answer is therefore kept for the statement that
+// the names make of the question now, whose times are the answer's own: when more is known of them it is another, and the
+// question is asked anew. With names that are still being read nothing is kept, nor is anything kept given.
+func (q *builderQuery[T]) keptAs(ctx context.Context) (qbtypes.Query, bool) {
+	if _, ok := siglakestore.Of(q.telemetryStore); !ok {
+		return q, true
+	}
+	statement, err := q.Statement(siglakestore.Glance(ctx))
+	if err != nil || slices.Contains(statement.Warnings, sqlgen.OlderUnread) {
+		return nil, false
+	}
+	sql, _, ok := sqlgen.Open(statement.Query) // without its seal, which is another each time
+	if !ok {
+		return nil, false
+	}
+	as := *q
+	as.names = fmt.Sprintf("%x", sha256.Sum256([]byte(moments.ReplaceAllString(sql, ""))))
+	return &as, true
 }
 
 // AnswerableInSiglake refuses a statement in ClickHouse's SQL that would be refused each time it is asked, when the
