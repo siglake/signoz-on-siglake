@@ -104,15 +104,17 @@ var (
 // written is the expression with the aggregations put back. Alone an aggregation keeps its type. In arithmetic each is
 // a decimal, as every quotient is to ClickHouse, where DataFusion divides two whole numbers without a rest.
 func (v *aggregates) written(rateInterval uint64) string {
-	expression := v.expression
-	alone := len(v.made) == 1 && strings.TrimSpace(expression) == v.made[0].name+"()" && !v.rate
-	for i := len(v.made) - 1; i >= 0; i-- {
-		sql := v.made[i].sql
+	alone := len(v.made) == 1 && strings.TrimSpace(v.expression) == v.made[0].name+"()" && !v.rate
+	named := map[string]string{}
+	for _, made := range v.made {
+		named[made.name+"()"] = made.sql
 		if !alone {
-			sql = fmt.Sprintf("cast(%s as double)", sql)
+			named[made.name+"()"] = fmt.Sprintf("cast(%s as double)", made.sql)
 		}
-		expression = strings.ReplaceAll(expression, v.made[i].name+"()", sql)
 	}
+	// In one pass, which does not look at what it has put in: a text in the condition of one aggregation may be the name of
+	// another, whose SQL would there end the text.
+	expression := madeNames.ReplaceAllStringFunc(v.expression, func(name string) string { return named[name] })
 	if v.rate {
 		return fmt.Sprintf("%s / %s", expression, Double(float64(rateInterval)))
 	}

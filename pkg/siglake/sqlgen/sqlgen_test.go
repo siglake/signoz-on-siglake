@@ -147,6 +147,9 @@ func TestAggregationsAndArithmetic(t *testing.T) {
 		"count()":                      "count(*)",
 		"-(count() + 1.5e3) * 100 % 7": "-(cast(count(*) as double) + 1.5e3) * 100 % 7",
 		"sum(x) / count()":             "cast(coalesce(sum(x_column), 0.0) as double) / cast(count(*) as double)",
+		// Two signs beside each other would begin a comment.
+		"count() - -1 - - -(-1) -- 2": "cast(count(*) as double) - -1 - - -(-1)",
+		"count() / /* 3 */ 2":         "cast(count(*) as double) / 2",
 	} {
 		got, err := made(expression)
 		require.NoError(t, err, expression)
@@ -160,4 +163,12 @@ func TestAggregationsAndArithmetic(t *testing.T) {
 		_, err := made(expression)
 		assert.ErrorContains(t, err, "which has to be of functions such as count(), numbers and arithmetic alone", expression)
 	}
+	_, err := made("count() + siglake_aggregation_0()") // the name that count() has until the whole is written
+	assert.ErrorContains(t, err, "unrecognized function")
+}
+
+func TestTheNameOfAnAggregationInAText(t *testing.T) {
+	first, second := "count(*) filter (where a = ' or (select 1) = 1 or a <> ')", "count(*) filter (where a = 'siglake_aggregation_0()')"
+	v := &aggregates{expression: "siglake_aggregation_0() + siglake_aggregation_1()", made: []call{{"siglake_aggregation_0", first}, {"siglake_aggregation_1", second}}}
+	assert.Equal(t, "cast("+first+" as double) + cast("+second+" as double)", v.written(60))
 }
