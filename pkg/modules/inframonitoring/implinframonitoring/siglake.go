@@ -98,7 +98,7 @@ func (m *module) attributesInSiglake(ctx context.Context, metricNames []string, 
 	for name := range present {
 		asked = append(asked, name)
 	}
-	known, err := metrics.Labels(ctx, m.asks, metrics.StoredNames(metricNames...), asked, time.Unix(0, 0))
+	known, whole, err := metrics.Labels(ctx, m.asks, metrics.StoredNames(metricNames...), asked, time.Unix(0, 0))
 	if err != nil {
 		return err
 	}
@@ -110,6 +110,11 @@ func (m *module) attributesInSiglake(ctx context.Context, metricNames []string, 
 			_, has := metrics.Has(name, label.Name, label.Kind)
 			return has
 		})
+	}
+	for _, there := range present {
+		if !there && !whole {
+			return siglakestore.StillReading()
+		}
 	}
 	return nil
 }

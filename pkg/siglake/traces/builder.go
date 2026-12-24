@@ -43,10 +43,10 @@ func newBuilder(settings factory.ProviderSettings, asks store.Store, metadata te
 
 type query = qbtypes.QueryBuilderQuery[qbtypes.TraceAggregation]
 
-// keys are what the names are that a question about the spans from start to end, in nanoseconds, has.
-func (b *Builder) keys(ctx context.Context, orgID valuer.UUID, start, end uint64, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
-	keys, _, err := b.metadata.GetKeysMulti(ctx, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, sqlgen.Within(selectors, start, end)))
-	return keys, err
+// keys are what the names are that a question about the spans from start to end, in nanoseconds, has, and what is to be said
+// beside its answer.
+func (b *Builder) keys(ctx context.Context, orgID valuer.UUID, start, end uint64, selectors []*telemetrytypes.FieldKeySelector) (keys map[string][]*telemetrytypes.TelemetryFieldKey, warnings []string, err error) {
+	return sqlgen.Keys(ctx, b.metadata, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, sqlgen.Within(selectors, start, end)))
 }
 
 func (b *Builder) info(ctx context.Context, orgID valuer.UUID, start, end uint64) qbtypes.QueryInfo {
@@ -85,7 +85,7 @@ func (b *Builder) BuildAmong(ctx context.Context, orgID valuer.UUID, start, end 
 		whole = len(query.SelectFields) == 0
 		query = tracesstatementbuilder.ExpandSelectFields(query)
 	}
-	keys, err := b.keys(ctx, orgID, start, end, tracesstatementbuilder.KeySelectors(query))
+	keys, warnings, err := b.keys(ctx, orgID, start, end, tracesstatementbuilder.KeySelectors(query))
 	if err != nil {
 		return nil, err
 	}
@@ -129,6 +129,7 @@ func (b *Builder) BuildAmong(ctx context.Context, orgID valuer.UUID, start, end 
 		}
 		statement.Warnings = append(statement.Warnings, querybuilder.SearchWarning)
 	}
+	statement.Warnings = append(statement.Warnings, warnings...)
 	return statement, nil
 }
 

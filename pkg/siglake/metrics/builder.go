@@ -58,7 +58,7 @@ type question struct {
 
 func (b *builder) Build(ctx context.Context, orgID valuer.UUID, start, end uint64, requestType qbtypes.RequestType, q query, variables map[string]qbtypes.VariableItem) (*qbtypes.Statement, error) {
 	metricNames := querybuilder.FamilyMetricNames(ctx, orgID, b.flagger, q.Aggregations[0].MetricName)
-	keys, _, err := b.metadata.GetKeysMulti(ctx, orgID, sqlgen.Within(metricsstatementbuilder.KeySelectors(ctx, orgID, b.flagger, q, metricNames), start*milli, end*milli))
+	keys, warnings, err := sqlgen.Keys(ctx, b.metadata, orgID, sqlgen.Within(metricsstatementbuilder.KeySelectors(ctx, orgID, b.flagger, q, metricNames), start*milli, end*milli))
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +168,7 @@ func (b *builder) Build(ctx context.Context, orgID valuer.UUID, start, end uint6
 		shape = append(shape, sqlgen.Out{Name: value})
 	}
 	sql := fmt.Sprintf("select %s from (%s)%s order by %s", strings.Join(selects, ", "), answer.sql, where, strings.Join(answer.orders, ", "))
-	return &qbtypes.Statement{Query: sqlgen.Seal(sql, shape), Warnings: question.warnings}, nil
+	return &qbtypes.Statement{Query: sqlgen.Seal(sql, shape), Warnings: append(question.warnings, warnings...)}, nil
 }
 
 // answer is the last step: its columns ts, the groups and the values, and what it is ordered by.

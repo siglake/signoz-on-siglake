@@ -153,16 +153,17 @@ func CatalogOf(asks store.Store) *Catalog {
 }
 
 // Ever is what the table has ever had of the metrics of these names, for what SigNoz asks of its list of metrics without a
-// time: whether there is such a metric, since when, and what it is. It is kept for each such list of names, and read whole
-// once: a metric's points lie together.
+// time: whether there is such a metric, since when, and what it is. It is kept for each such list of names, as many of them as
+// store.Each keeps, and read whole once: a metric's points lie together.
 func Ever(ctx context.Context, asks store.Store, names []string) (map[Stored]About, error) {
 	stored := StoredNames(names...)
 	slices.Sort(stored)
-	return asks.Shared("metrics "+strings.Join(stored, "\x00"), func() any {
+	each := asks.Shared("metrics of names", func() any { return &store.Each[*store.Kept[Stored, About]]{} }).(*store.Each[*store.Kept[Stored, About]])
+	return each.Of(strings.Join(stored, "\x00"), func() *store.Kept[Stored, About] {
 		return &store.Kept[Stored, About]{Keeping: store.Keeping{TTL: asks.Keeping().TTL}, Read: func(ctx context.Context, from, until time.Time, into map[Stored]About) error {
 			return Known(ctx, asks, append(during(from, until), NamedIn(stored)), into)
 		}}
-	}).(*store.Kept[Stored, About]).All(ctx, store.Lately)
+	}).All(ctx, store.Lately)
 }
 
 // Some reports whether the table has ever had a metric whose stored name meets a condition.
@@ -246,13 +247,12 @@ func readLabels(ctx context.Context, asks store.Store, conds []string, into map[
 }
 
 // Labels are the labels that the metrics have which the table has under the stored names, all metrics when there are none.
-// They are kept for each such list of names, among them all that the records since a time have. The labels asked for that
-// are not among those kept are looked for once more.
-func Labels(ctx context.Context, asks store.Store, stored, asked []string, from time.Time) (map[Labelled]bool, error) {
+// They are kept for each such list of names. The labels asked for that are not among those kept are looked for once more, and
+// whole tells whether that was among all records since a time: a label that is known may have been the resource's before.
+func Labels(ctx context.Context, asks store.Store, stored, asked []string, from time.Time) (known map[Labelled]bool, whole bool, err error) {
 	kept := labelsOf(asks, stored)
-	// A label that is known may have been the resource's before.
-	if _, err := kept.All(ctx, from); err != nil {
-		return nil, err
+	if len(asked) == 0 {
+		return kept.Known(ctx, from)
 	}
 	return kept.Having(ctx, from, func(known map[Labelled]bool) bool {
 		names := map[string]bool{}
@@ -264,15 +264,26 @@ func Labels(ctx context.Context, asks store.Store, stored, asked []string, from 
 				return false
 			}
 		}
-		return len(known) > 0
+		return true
 	})
+}
+
+// labelsSince are all labels that the metrics have had since a time in nanoseconds, for answers that have no place to say that
+// there may be more.
+func labelsSince(ctx context.Context, asks store.Store, stored []string, start uint64) (map[Labelled]bool, error) {
+	known, whole, err := Labels(ctx, asks, stored, nil, time.Unix(0, int64(start)))
+	if err == nil && !whole {
+		err = store.StillReading()
+	}
+	return known, err
 }
 
 // LabelsSoon has them read beside whoever is going to ask for them.
 func LabelsSoon(asks store.Store, stored []string) { labelsOf(asks, stored).Begin() }
 
 func labelsOf(asks store.Store, stored []string) *store.Kept[Labelled, bool] {
-	return asks.Shared("labels of "+strings.Join(stored, "\x00"), func() any {
+	each := asks.Shared("labels of names", func() any { return &store.Each[*store.Kept[Labelled, bool]]{} }).(*store.Each[*store.Kept[Labelled, bool]])
+	return each.Of(strings.Join(stored, "\x00"), func() *store.Kept[Labelled, bool] {
 		k := &store.Kept[Labelled, bool]{Keeping: asks.Keeping()}
 		k.Read = func(ctx context.Context, from, until time.Time, into map[Labelled]bool) error {
 			conds := during(from, until)
@@ -282,7 +293,7 @@ func labelsOf(asks store.Store, stored []string) *store.Kept[Labelled, bool] {
 			return readLabels(ctx, asks, conds, into)
 		}
 		return k
-	}).(*store.Kept[Labelled, bool])
+	})
 }
 
 // Has reports whether SigNoz's metric is made of the stored one, and with which suffix.

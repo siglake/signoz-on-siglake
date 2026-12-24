@@ -1,6 +1,11 @@
 package sqlgen
 
-import "github.com/SigNoz/signoz/pkg/types/telemetrytypes"
+import (
+	"context"
+
+	"github.com/SigNoz/signoz/pkg/types/telemetrytypes"
+	"github.com/SigNoz/signoz/pkg/valuer"
+)
 
 // Within says of the names that a question has which time the question is about, in nanoseconds, its end left out. SigNoz
 // keeps lists of all names ever sent and does not look at it. Here names are read from the records, first from the newest,
@@ -10,4 +15,26 @@ func Within(selectors []*telemetrytypes.FieldKeySelector, start, end uint64) []*
 		selector.StartUnixMilli, selector.EndUnixMilli = int64(start/1e6), int64((end+1e6-1)/1e6)
 	}
 	return selectors
+}
+
+// Names is a store of the names there are that tells whether all records of the time that is asked about were read for them.
+type Names interface {
+	KeysOf(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) (keys map[string][]*telemetrytypes.TelemetryFieldKey, whole bool, err error)
+}
+
+// OlderUnread is the warning beside an answer for which they were not.
+const OlderUnread = "Not all records of this time have been read for the names of their fields yet. Those that only the older ones have, or have as another type or as the resource's, may be missed in them: ask again in a while."
+
+// Keys are what the names are that a question has, and what is to be said beside its answer.
+func Keys(ctx context.Context, metadata telemetrytypes.MetadataStore, orgID valuer.UUID, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, []string, error) {
+	names, ok := metadata.(Names)
+	if !ok {
+		keys, _, err := metadata.GetKeysMulti(ctx, orgID, selectors)
+		return keys, nil, err
+	}
+	keys, whole, err := names.KeysOf(ctx, selectors)
+	if err != nil || whole {
+		return keys, nil, err
+	}
+	return keys, []string{OlderUnread}, nil
 }

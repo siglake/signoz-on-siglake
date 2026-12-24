@@ -18,10 +18,11 @@ In short, from the runs told below:
 - It is slower on metrics (up to 3.1 times stock's time), on the service map (3.0 times) and on the list of exceptions
   (4.8 times). With eight questions at a time the service map takes 14 times stock's time and the exceptions 17 times.
 - A new record shows after about 3 seconds, on stock after 1.
-- Three cases are known in which something can be missing from an answer without an error: names that are only in
-  records which came long after their own time, for up to an hour; what only older records have, in the menus that
-  SigNoz's pages ask for without a time; and series that have fallen silent, in the menu of a variable written in
-  ClickHouse SQL. "Known gaps" has them.
+- Four cases are known in which something can be missing from an answer without an error: names that are only in records
+  which came long after their own time, for up to an hour; what only older records have, in the menus that SigNoz's
+  pages ask for without a time; series that have fallen silent, in the menu of a variable written in ClickHouse SQL; and
+  names that only older records have, while the fork still reads those, in alert rules and in a few pages that have no
+  place for a warning. "Known gaps" has them.
 - Every figure on this page is of one machine and of made telemetry. The fork has not been run on several machines, and
   nobody has run it in production.
 
@@ -50,10 +51,9 @@ in SigNoz.
   database.
 - **What cannot be answered is refused.** The API says 501 with the code `siglake_unsupported` and a sentence that gives
   the reason. It does not answer such a question with nothing or with something near it. A question that fails in
-  Siglake gives an error too. Three cases are known in which something can be missing without an error, all of them in
-  menus and lists. See "Known gaps".
+  Siglake gives an error too. Four cases are known in which something can be missing without an error. See "Known gaps".
 - **Of SigNoz's files 29 are changed**, by 248 lines added and 27 removed, besides a paragraph at the top of
-  `README.md`. The rest is new: about 16,900 lines under `pkg/`, 1,900 of them tests, and 4,200 of tests, comparison and
+  `README.md`. The rest is new: about 17,500 lines under `pkg/`, 2,200 of them tests, and 4,200 of tests, comparison and
   timing under `tests/`. Nothing under `ee/`, `cmd/enterprise/` or `frontend/` is changed. The fork builds SigNoz's
   community edition, which keeps its own settings in SQLite.
 - **The licence files are SigNoz's, unchanged.** All that this fork adds is outside `ee/` and `cmd/enterprise/`, and so
@@ -232,10 +232,10 @@ together field by field. What may differ without counting as a difference has a 
 ids, the order of rows that tie, the last bits of a sum, a percentile within 1.1% where ClickHouse's own is of a sample.
 `tests/siglake/README.md` says how to run it.
 
-Every suite was run on the code as it was before ClickHouse SQL was given its bounds, against the pre-release build of
-Siglake 1.0.2, and the counts are of one run. In it the fork reads names in all records, however old (`keys_lookback`
-0), and anew for every question, since each test has records of its own. The suite `siglakenames` is the exception: its
-server keeps names, as the fork does unless told otherwise.
+Every suite was run on the code as it was before ClickHouse SQL was given its bounds and older records were read behind
+who asks, against the pre-release build of Siglake 1.0.2, and the counts are of one run. In it the fork reads names in
+all records, however old (`keys_lookback` 0), and anew for every question, since each test has records of its own. The
+suite `siglakenames` is the exception: its server keeps names, as the fork does unless told otherwise.
 
 | calls | of SigNoz's own tests | of the tests that the fork adds | together |
 |---|--:|--:|--:|
@@ -339,6 +339,7 @@ minutes, and the fork finds none.
 | gap | today | cause | where it closes |
 |---|---|---|---|
 | **Names that only late records have** | for up to an hour such a name can be missing from the menus, the list of metrics and the list of services, without a warning. A filter on it is answered with one. See below | a record says when it was made and not when it came | Siglake, on its list; then the fork |
+| **Names of older records, while those are read** | a question about a time longer ago than names are known for waits up to 20 s for a name that is not known, and is then answered with a warning that something may be missing. A list with no place for a warning gives an error, 504, that says to ask again. Alert rules, and the filters of the metrics explorer, the infrastructure pages and the pages of a service, show neither. See below | there is no table of names, they are read from the records | Siglake's own list of names, on its list; then the fork |
 | **Menus that SigNoz's pages ask for without a time**: the search box of the explorers, the pickers of a metric | can lack what only older records have, without a warning. See below | stock has tables of all names and values. Here the records are read, from the last 24 hours on | `keys_lookback` sets how far back, 0 for all of it |
 | **ClickHouse SQL** in panels, dashboard variables and alert rules | two forms are translated: the values of a metric's labels, and the query that SigNoz's form for an alert on exceptions starts from. All else is refused by name; an alert rule when it is made | there is no ClickHouse | the fork, see below |
 | A variable's menu lacks series that are silent | a query for labels that says nothing of time looks back 24 hours, or to the start of the dashboard's range where that is earlier. Stock lists a series for as long as it keeps it | Siglake has no table of series: every point is read | `keys_lookback` sets it, 0 for no end. See below for what that costs |
@@ -362,19 +363,20 @@ minutes, and the fork finds none.
 **Names that only late records have.** The fork keeps the names it has found, and once in each `keys_ttl`, a minute, it
 reads those of the newest records, by the records' own times. Of a span it is the end that counts. A record that comes
 more than about ten minutes after its own time is not among them. So the last day is read again once in an hour (60
-times `keys_ttl`), and within ten minutes (10 times) when a name was asked for and not found. Until then a name that
-only such records have is missing from the menus and lists, without a warning, and a filter on it looks among a record's
-own attributes only, with a warning. Names in records that came more than a day late are found after the server's next
-start, by a question about their time. If each record had its time of arrival none of this would be needed. Siglake has
-none yet.
+times `keys_ttl`), and within ten minutes (10 times) when an attribute, a metric's label or a service was asked for by
+its name, or a metric searched for, and not found. A reading that fails is tried again after a minute. Until then a name
+that only such records have is missing from the menus and lists, without a warning, and a filter on it looks among a
+record's own attributes only, with a warning. Who opens a list without searching for the name does not make it come
+sooner. Names in records that came more than a day late are found after the server's next start, by a question about
+their time. If each record had its time of arrival none of this would be needed. Siglake has none yet.
 
 **Menus without a time.** The search box of an explorer asks which names there are and which values one of them has, and
 the pickers of a metric ask which metrics there are. None of them says for what time. The fork answers with the names
 and metrics that it knows, which are those since a day before its server's start: what had stopped by then is missing.
-An explorer that is opened for an older time asks for its records too, and from then on the search box has the names of
-that time. The values are those of the last 24 hours, whatever time the page shows. Quick filters, dashboard variables
-and the infrastructure pages say a time and are not affected. `keys_lookback` sets the 24 hours, for the start and for
-each menu of values, which then reads as much.
+An explorer that is opened for an older time asks for its records too. That has the names of that time read, and when it
+is done the search box has them. The values are those of the last 24 hours, whatever time the page shows. Quick filters,
+dashboard variables and the infrastructure pages say a time and are not affected. `keys_lookback` sets the 24 hours, for
+the start and for each menu of values, which then reads as much.
 
 Two faults of this kind are mended. Both gave wrong answers and no error. A filter's answer had a warning, menus and
 lists had none:
@@ -382,9 +384,12 @@ lists had none:
 - **Names that only older records have.** The fork knew the names of the 24 hours before its start and those sent since.
   A question about an older time did not find a name that nothing has sent since: a filter on it gave no rows, its
   opposite gave all, and menus and lists were without it. Now each question says what time it is about, and the names of
-  that time are read before it is answered. Of ten questions over records that had ended 31 hours before, one had as
-  many rows and names as on stock before, and all ten after. The first question about an older time waits for that
-  reading, once: 6.5 s over a day of 100 million log records, 3.8 s for the list of services over 48 million spans.
+  that time are read, once for all who ask, in parts of a day and more, the latest first. A question whose names are all
+  known, or are of columns, is answered at once; where a name could have had another type in what is not read yet, a
+  warning says so. One with a name that is not known waits for the reading, up to 20 s or half of the time it has, and
+  then goes on with that warning. Of ten questions over records that had ended more than a day before, one had as many
+  rows and names as on stock before, and all ten after. The first question that needs an older name waited 6.2 s over a
+  day of 100 million log records, and the first list of services 3.7 s over 48 million spans.
 - **Spans that take long.** A span carries the time at which it began, and is sent when it has ended. The fork looked
   for new operations by that time, so a service whose only span was a job of half an hour was missing from the list of
   services until the server was started again, and nothing said so. Now spans are read by when they ended. The test for

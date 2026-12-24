@@ -107,6 +107,9 @@ func (m *inSiglake) ListMetrics(ctx context.Context, orgID valuer.UUID, params *
 			}
 		}
 	}
+	if len(seen) == 0 && params.Search != "" {
+		metrics.CatalogOf(m.asks).Sooner()
+	}
 	names := make([]string, 0, len(seen))
 	for name := range seen {
 		names = append(names, name)

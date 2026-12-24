@@ -36,7 +36,7 @@ func (q *querier) variableValuesInSiglake(ctx context.Context, asks siglakestore
 	start, _ := variables["start_timestamp_ms"].(float64)
 	from := since(asks, uint64(math.Max(start, 0)*1e6))
 	kept := asks.Shared("values of variables", func() any {
-		return &siglakestore.Told[*qbtypes.VariableValuesResponse]{Keeping: asks.Keeping()}
+		return &siglakestore.Told[*qbtypes.VariableValuesResponse]{Keeping: asks.Keeping(), Size: sizeOf}
 	}).(*siglakestore.Told[*qbtypes.VariableValuesResponse])
 	return kept.Of(fmt.Sprintf("%d %s", from.Unix(), statement), func() (*qbtypes.VariableValuesResponse, bool, error) {
 		query, err := chsql.Translate(asks, statement, from)
@@ -46,6 +46,16 @@ func (q *querier) variableValuesInSiglake(ctx context.Context, asks siglakestore
 		answer, err := q.variableValues(ctx, query)
 		return answer, err == nil && len(answer.VariableValues) > 0, err
 	})
+}
+
+// sizeOf is about how many bytes the values take.
+func sizeOf(answer *qbtypes.VariableValuesResponse) int {
+	size := 0
+	for _, value := range answer.VariableValues {
+		text, _ := value.(string)
+		size += len(text) + 32
+	}
+	return size
 }
 
 // AnswerableInSiglake refuses a statement in ClickHouse's SQL that would be refused each time it is asked, when the

@@ -77,12 +77,11 @@ type scoped struct {
 }
 
 // keysWithin is fetchKeys for a question about the spans from start to end, in nanoseconds.
-func (b *inSiglake) keysWithin(ctx context.Context, orgID valuer.UUID, start, end uint64, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
+func (b *inSiglake) keysWithin(ctx context.Context, orgID valuer.UUID, start, end uint64, selectors []*telemetrytypes.FieldKeySelector) (keys map[string][]*telemetrytypes.TelemetryFieldKey, warnings []string, err error) {
 	for _, key := range b.resolverFieldKeys() {
 		selectors = append(selectors, &telemetrytypes.FieldKeySelector{Name: key.Name, Signal: key.Signal, FieldContext: key.FieldContext, SelectorMatchType: telemetrytypes.FieldSelectorMatchTypeExact})
 	}
-	keys, _, err := b.metadataStore.GetKeysMulti(ctx, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.fl, sqlgen.Within(selectors, start, end)))
-	return keys, err
+	return sqlgen.Keys(ctx, b.metadataStore, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.fl, sqlgen.Within(selectors, start, end)))
 }
 
 func (b *inSiglake) scoped(ctx context.Context, orgID valuer.UUID, start, end uint64, query traceQuery, variables map[string]qbtypes.VariableItem) (*scoped, error) {
@@ -91,11 +90,11 @@ func (b *inSiglake) scoped(ctx context.Context, orgID valuer.UUID, start, end ui
 	if query.Filter != nil {
 		filter = query.Filter.Expression
 	}
-	keys, err := b.keysWithin(ctx, orgID, start, end, append(spanFilterSelectors(filter), groupBySelectors(query.GroupBy)...))
+	keys, warnings, err := b.keysWithin(ctx, orgID, start, end, append(spanFilterSelectors(filter), groupBySelectors(query.GroupBy)...))
 	if err != nil {
 		return nil, err
 	}
-	s := &scoped{b: b, variables: variables, within: sqlgen.Between(start, end)}
+	s := &scoped{b: b, variables: variables, warnings: warnings, within: sqlgen.Between(start, end)}
 	s.options = sqlgen.FilterOptions{Query: querybuilder.NewQueryInfo(ctx, orgID, b.fl, telemetrytypes.SignalTraces, nil, start, end), Keys: keys, Variables: variables, Logger: b.logger}
 	if s.source, err = b.spans.SourceFor(ctx, query.Filter, start); err != nil {
 		return nil, err
@@ -133,7 +132,7 @@ func (b *inSiglake) scoped(ctx context.Context, orgID valuer.UUID, start, end ui
 	if span.SearchesAll {
 		return nil, errors.NewInvalidInputf(errors.CodeInvalidInput, "function `search` is not supported in trace-scoped queries").WithSuggestions("use `search` in a regular traces query")
 	}
-	s.span, s.warnings, s.url = span.SQL, span.Warnings, span.WarningsDocURL
+	s.span, s.warnings, s.url = span.SQL, append(span.Warnings, s.warnings...), span.WarningsDocURL
 	return s, nil
 }
 
@@ -306,7 +305,7 @@ func (b *inSiglake) ofSpans(ctx context.Context, orgID valuer.UUID, start, end u
 		return nil, err
 	}
 	options := s.options
-	if options.Keys, err = b.keysWithin(ctx, orgID, options.Query.StartNs, options.Query.EndNs, spanFilterSelectors(query.Filter.Expression)); err != nil {
+	if options.Keys, _, err = b.keysWithin(ctx, orgID, options.Query.StartNs, options.Query.EndNs, spanFilterSelectors(query.Filter.Expression)); err != nil {
 		return nil, err
 	}
 	options.Terms = sqlgen.ResourceTerms

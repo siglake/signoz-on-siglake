@@ -20,7 +20,7 @@ import (
 )
 
 // metricKeys are the labels that the metrics of the selectors have.
-func (m *metadata) metricKeys(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) ([]*telemetrytypes.TelemetryFieldKey, bool, error) {
+func (m *metadata) metricKeys(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) (keys []*telemetrytypes.TelemetryFieldKey, complete, whole bool, err error) {
 	// With the metrics named the labels are looked for among theirs alone.
 	var names []string
 	all := false
@@ -47,9 +47,9 @@ func (m *metadata) metricKeys(ctx context.Context, selectors []*telemetrytypes.F
 			asked = append(asked, selector.Name)
 		}
 	}
-	known, err := metrics.Labels(ctx, m.asks, stored, asked, startOf(selectors))
+	known, whole, err := metrics.Labels(ctx, m.asks, stored, asked, startOf(selectors))
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 
 	of := func(selector *telemetrytypes.FieldKeySelector, l metrics.Labelled) bool {
@@ -115,15 +115,15 @@ func (m *metadata) metricKeys(ctx context.Context, selectors []*telemetrytypes.F
 		}
 		return a.dataType.StringValue() < b.dataType.StringValue()
 	})
-	complete := len(matching) <= limit
+	complete = len(matching) <= limit
 	if !complete {
 		matching = matching[:limit]
 	}
-	keys := make([]*telemetrytypes.TelemetryFieldKey, len(matching))
+	keys = make([]*telemetrytypes.TelemetryFieldKey, len(matching))
 	for i, a := range matching {
 		keys[i] = &telemetrytypes.TelemetryFieldKey{Name: a.name, Signal: telemetrytypes.SignalMetrics, FieldContext: a.context, FieldDataType: a.dataType}
 	}
-	return keys, complete, nil
+	return keys, complete, whole, nil
 }
 
 // metricValues are the values that a label has among the points of a metric, and the names of the metrics where the
@@ -133,7 +133,7 @@ func (m *metadata) metricValues(ctx context.Context, orgID valuer.UUID, selector
 	if limit == 0 {
 		limit = defaultValues
 	}
-	values := &telemetrytypes.TelemetryFieldValues{}
+	values, complete := &telemetrytypes.TelemetryFieldValues{}, true
 	suits := func(value string) bool {
 		switch {
 		case selector.Value == "":
@@ -157,10 +157,11 @@ func (m *metadata) metricValues(ctx context.Context, orgID valuer.UUID, selector
 		return selector.FieldContext == telemetrytypes.FieldContextUnspecified || selector.FieldContext == context
 	}
 	if selector.Name == name.Name && is(name.FieldContext) && (selector.FieldDataType == telemetrytypes.FieldDataTypeUnspecified || selector.FieldDataType == name.FieldDataType) {
-		known, err := metrics.CatalogOf(m.asks).All(ctx, startOf([]*telemetrytypes.FieldKeySelector{selector.FieldKeySelector}))
+		known, whole, err := metrics.CatalogOf(m.asks).Known(ctx, startOf([]*telemetrytypes.FieldKeySelector{selector.FieldKeySelector}))
 		if err != nil {
 			return nil, false, err
 		}
+		complete = whole
 		seen := map[string]bool{}
 		for stored, about := range known {
 			for _, named := range stored.Names(about) {
@@ -175,6 +176,9 @@ func (m *metadata) metricValues(ctx context.Context, orgID valuer.UUID, selector
 		}
 		for name := range seen {
 			values.StringValues = append(values.StringValues, name)
+		}
+		if len(seen) == 0 && selector.Value != "" {
+			metrics.CatalogOf(m.asks).Sooner()
 		}
 		sort.Strings(values.StringValues)
 		if len(values.StringValues) >= limit {
@@ -206,10 +210,11 @@ func (m *metadata) metricValues(ctx context.Context, orgID valuer.UUID, selector
 		}
 		conds = append(conds, "("+strings.Join(each, " or ")+")")
 	case within != "":
-		known, err := metrics.CatalogOf(m.asks).All(ctx, startOf([]*telemetrytypes.FieldKeySelector{selector.FieldKeySelector}))
+		known, whole, err := metrics.CatalogOf(m.asks).Known(ctx, startOf([]*telemetrytypes.FieldKeySelector{selector.FieldKeySelector}))
 		if err != nil {
 			return nil, false, err
 		}
+		complete = complete && whole
 		var stored []string
 		for s, about := range known {
 			for _, named := range s.Names(about) {
@@ -220,7 +225,7 @@ func (m *metadata) metricValues(ctx context.Context, orgID valuer.UUID, selector
 			}
 		}
 		if len(stored) == 0 {
-			return values, true, nil
+			return values, complete, nil
 		}
 		sort.Strings(stored)
 		conds = append(conds, metrics.NamedIn(stored))
@@ -288,7 +293,7 @@ func (m *metadata) metricValues(ctx context.Context, orgID valuer.UUID, selector
 			values.StringValues = append(values.StringValues, value)
 		}
 	}
-	return values, len(values.StringValues) < limit, asked.Err()
+	return values, complete && len(values.StringValues) < limit, asked.Err()
 }
 
 func filtered(values []string, suits func(string) bool) (kept []string) {
@@ -352,6 +357,18 @@ func (m *metadata) named(ctx context.Context, start, end uint64, names []string)
 		}
 		return found, all, err
 	})
+}
+
+// sizeOf is about how many bytes they take.
+func sizeOf(found map[string][]metrics.Named) int {
+	size := 0
+	for name, each := range found {
+		size += len(name) + 64
+		for _, named := range each {
+			size += len(named.Name) + len(named.Description) + len(named.Unit) + 128
+		}
+	}
+	return size
 }
 
 func (m *metadata) namedNow(ctx context.Context, start, end uint64, names []string) (map[string][]metrics.Named, error) {

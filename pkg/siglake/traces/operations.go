@@ -74,7 +74,7 @@ func (o *Operations) Begin() { o.kept.Begin() }
 func (o *Operations) Since(ctx context.Context, start uint64) ([]Operation, error) {
 	all, err := o.kept.All(ctx, store.Since(start))
 	if err == nil && len(all) == 0 {
-		all, err = o.kept.Having(ctx, store.Lately, func(all map[Operation]int64) bool { return len(all) > 0 })
+		all, _, err = o.kept.Having(ctx, store.Lately, func(all map[Operation]int64) bool { return len(all) > 0 })
 	}
 	if err != nil {
 		return nil, err
@@ -115,7 +115,7 @@ func ByService(ctx context.Context, asks store.Store, start time.Time, services 
 	if _, err := kept.All(ctx, start); err != nil {
 		return nil, err
 	}
-	all, err := kept.Having(ctx, start, func(all map[Operation]int64) bool {
+	all, _, err := kept.Having(ctx, start, func(all map[Operation]int64) bool {
 		sent := map[string]bool{}
 		for operation, last := range all {
 			if last >= start.UnixNano() {

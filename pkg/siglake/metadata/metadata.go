@@ -59,7 +59,7 @@ func New(settings factory.ProviderSettings, asks store.Store, fl flagger.Flagger
 		return newCatalog(asks, table, sets...)
 	}
 	m := &metadata{
-		told:    &store.Told[map[string][]metrics.Named]{Keeping: asks.Keeping()},
+		told:    &store.Told[map[string][]metrics.Named]{Keeping: asks.Keeping(), Size: sizeOf},
 		metrics: &records{catalog: of("metrics", "point_attributes", false), signal: telemetrytypes.SignalMetrics, own: "point_attributes"},
 		logger:  factory.NewScopedProviderSettings(settings, "github.com/SigNoz/signoz/pkg/siglake/metadata").Logger(),
 		asks:    asks,
@@ -86,7 +86,7 @@ func New(settings factory.ProviderSettings, asks store.Store, fl flagger.Flagger
 			static:  []map[string]telemetrytypes.TelemetryFieldKey{tracestelemetryschema.SpanSearchScopeFields, tracestelemetryschema.IntrinsicFields, tracestelemetryschema.CalculatedFields},
 		},
 	}
-	m.logs.told, m.traces.told = &store.Told[listed]{Keeping: asks.Keeping()}, &store.Told[listed]{Keeping: asks.Keeping()}
+	m.logs.told, m.traces.told = &store.Told[listed]{Keeping: asks.Keeping(), Size: listed.size}, &store.Told[listed]{Keeping: asks.Keeping(), Size: listed.size}
 	// Each reads a day of a table the first time, which nobody need wait for.
 	m.logs.Begin()
 	m.traces.Begin()
@@ -120,10 +120,24 @@ func here(source telemetrytypes.Source) error {
 }
 
 func (m *metadata) GetKeysMulti(ctx context.Context, _ valuer.UUID, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, bool, error) {
+	keys, complete, whole, err := m.keysOf(ctx, selectors)
+	return keys, complete && whole, err
+}
+
+var _ sqlgen.Names = (*metadata)(nil)
+
+func (m *metadata) KeysOf(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, bool, error) {
+	keys, _, whole, err := m.keysOf(ctx, selectors)
+	return keys, whole, err
+}
+
+// keysOf gives the keys that are selected, and tells whether there are no more than those, and whether all records of the time
+// that is asked about were read for names.
+func (m *metadata) keysOf(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) (found map[string][]*telemetrytypes.TelemetryFieldKey, complete, whole bool, err error) {
 	bySignal := map[telemetrytypes.Signal][]*telemetrytypes.FieldKeySelector{}
 	for _, selector := range selectors {
 		if err := here(selector.Source); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		switch selector.Signal {
 		case telemetrytypes.SignalLogs, telemetrytypes.SignalTraces, telemetrytypes.SignalMetrics:
@@ -134,35 +148,35 @@ func (m *metadata) GetKeysMulti(ctx context.Context, _ valuer.UUID, selectors []
 			}
 		}
 	}
-	found, whole := map[string][]*telemetrytypes.TelemetryFieldKey{}, true
-	take := func(keys []*telemetrytypes.TelemetryFieldKey, complete bool) {
+	found, complete, whole = map[string][]*telemetrytypes.TelemetryFieldKey{}, true, true
+	take := func(keys []*telemetrytypes.TelemetryFieldKey, allGiven, allRead bool) {
 		for _, key := range keys {
 			found[key.Name] = append(found[key.Name], key)
 		}
-		whole = whole && complete
+		complete, whole = complete && allGiven, whole && allRead
 	}
 	if wanted := bySignal[telemetrytypes.SignalLogs]; len(wanted) > 0 {
-		keys, complete, err := m.logs.keys(ctx, wanted)
+		keys, allGiven, allRead, err := m.logs.keys(ctx, wanted)
 		if err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
-		take(keys, complete)
+		take(keys, allGiven, allRead)
 	}
 	if wanted := bySignal[telemetrytypes.SignalTraces]; len(wanted) > 0 {
-		keys, complete, err := m.traces.keys(ctx, wanted)
+		keys, allGiven, allRead, err := m.traces.keys(ctx, wanted)
 		if err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
-		take(keys, complete)
+		take(keys, allGiven, allRead)
 	}
 	if wanted := bySignal[telemetrytypes.SignalMetrics]; len(wanted) > 0 {
-		keys, complete, err := m.metricKeys(ctx, wanted)
+		keys, allGiven, allRead, err := m.metricKeys(ctx, wanted)
 		if err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
-		take(keys, complete)
+		take(keys, allGiven, allRead)
 	}
-	return telemetrymetadata.WithAliases(found, selectors), whole, nil
+	return telemetrymetadata.WithAliases(found, selectors), complete, whole, nil
 }
 
 const (
@@ -170,16 +184,16 @@ const (
 	scope    sqlgen.Attributes = "scope_attributes"
 )
 
-func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) ([]*telemetrytypes.TelemetryFieldKey, bool, error) {
+func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) (keys []*telemetrytypes.TelemetryFieldKey, complete, whole bool, err error) {
 	var names []string
 	for _, selector := range selectors {
 		if selector.SelectorMatchType == telemetrytypes.FieldSelectorMatchTypeExact && selector.Name != "" {
 			names = append(names, selector.Name)
 		}
 	}
-	known, err := r.named(ctx, names, r.isStatic, startOf(selectors))
+	known, whole, err := r.named(ctx, names, r.isStatic, startOf(selectors))
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	limit := 0
 	for _, selector := range selectors {
@@ -210,11 +224,11 @@ func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKey
 		}
 		return a.dataType.StringValue() < b.dataType.StringValue()
 	})
-	complete := len(matching) <= limit
+	complete = len(matching) <= limit
 	if !complete {
 		matching = matching[:limit]
 	}
-	keys := make([]*telemetrytypes.TelemetryFieldKey, 0, len(matching))
+	keys = make([]*telemetrytypes.TelemetryFieldKey, 0, len(matching))
 	added := map[attribute]bool{}
 	for _, a := range matching {
 		added[a] = true
@@ -233,7 +247,7 @@ func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKey
 			}
 		}
 	}
-	return keys, complete, nil
+	return keys, complete, whole, nil
 }
 
 // startOf is the earliest time that is asked about, none where one selector says none.

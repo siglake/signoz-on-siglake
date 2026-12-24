@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/SigNoz/signoz/pkg/flagger"
 	"github.com/SigNoz/signoz/pkg/querybuilder"
@@ -73,7 +72,7 @@ type Last struct {
 func (q Latest) Read(ctx context.Context, asks store.Store) ([]Last, error) {
 	part := among(q.Metrics)
 	source := Source{Part: part, Places: PlacesOf(q.Options.Keys)}
-	known, err := Labels(ctx, asks, q.Metrics, nil, time.Unix(0, int64(q.Start)))
+	known, err := labelsSince(ctx, asks, q.Metrics, q.Start)
 	if err != nil {
 		return nil, err
 	}

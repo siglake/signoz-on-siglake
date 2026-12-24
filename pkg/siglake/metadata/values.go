@@ -73,19 +73,22 @@ func (m *metadata) values(ctx context.Context, orgID valuer.UUID, selector *tele
 }
 
 // holds tells of an attribute, by its name, its set and its type, whether some record since the time may have it. What
-// the catalog has found is trusted when it reaches back that far and knows one of the names; else all are looked for.
+// the catalog has found is trusted when it is of all those records and knows one of the names; else all are looked for.
 func (r *records) holds(ctx context.Context, startMilli int64, names []string) (func(attribute) bool, error) {
 	// To look for the field in every set and type takes longer than to read what fields there were.
-	since := time.UnixMilli(startMilli)
-	known, err := r.All(ctx, since)
+	some := func(known map[attribute]bool) bool {
+		for a := range known {
+			if slices.Contains(names, a.name) {
+				return true
+			}
+		}
+		return false
+	}
+	known, whole, err := r.Having(ctx, time.UnixMilli(startMilli), some)
 	if err != nil {
 		return nil, err
 	}
-	some := false
-	for a := range known {
-		some = some || slices.Contains(names, a.name)
-	}
-	if !some || !r.Covers(since) {
+	if !whole || !some(known) {
 		return func(attribute) bool { return true }, nil
 	}
 	return func(a attribute) bool { return known[a] }, nil
@@ -263,6 +266,18 @@ const mostListed = 1000
 type listed struct {
 	values []listedValue
 	whole  bool
+}
+
+// size is about how many bytes they take.
+func (l listed) size() int {
+	size := 0
+	for _, one := range l.values {
+		size += 32
+		if one.text != nil {
+			size += len(*one.text)
+		}
+	}
+	return size
 }
 
 type listedValue struct {

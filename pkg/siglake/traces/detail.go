@@ -205,7 +205,8 @@ func (b *Builder) attributes(ctx context.Context, orgID valuer.UUID, bounds *spa
 	for i, name := range names {
 		selectors[i] = &telemetrytypes.FieldKeySelector{Name: name, Signal: telemetrytypes.SignalTraces, FieldContext: telemetrytypes.FieldContextAttribute, SelectorMatchType: telemetrytypes.FieldSelectorMatchTypeExact}
 	}
-	return b.keys(ctx, orgID, uint64(bounds.Start.UnixNano()), uint64(bounds.End.UnixNano())+1, selectors)
+	keys, _, err := b.keys(ctx, orgID, uint64(bounds.Start.UnixNano()), uint64(bounds.End.UnixNano())+1, selectors)
+	return keys, err
 }
 
 // used are the columns of usage.
@@ -478,7 +479,7 @@ func (d detail) SearchTraceSpans(ctx context.Context, orgID valuer.UUID, traceID
 		selector.Signal = telemetrytypes.SignalTraces
 		selector.SelectorMatchType = telemetrytypes.FieldSelectorMatchTypeExact
 	}
-	keys, err := d.keys(ctx, orgID, uint64(bounds.Start.UnixNano()), uint64(bounds.End.UnixNano())+1, selectors)
+	keys, warnings, err := d.keys(ctx, orgID, uint64(bounds.Start.UnixNano()), uint64(bounds.End.UnixNano())+1, selectors)
 	if err != nil {
 		return nil, failed(err, "field keys")
 	}
@@ -494,7 +495,7 @@ func (d detail) SearchTraceSpans(ctx context.Context, orgID valuer.UUID, traceID
 	if filter.SQL != "" {
 		conds = append(conds, filter.SQL)
 	}
-	search := &spantypes.SpanSearch{Warnings: filter.Warnings, SpanIDs: []string{}}
+	search := &spantypes.SpanSearch{Warnings: append(filter.Warnings, warnings...), SpanIDs: []string{}}
 	for _, term := range filter.SearchTerms {
 		search.Words = append(search.Words, spantypes.SearchWord{Text: term.Text, Contexts: term.Contexts})
 	}

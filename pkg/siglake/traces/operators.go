@@ -35,6 +35,16 @@ type joining struct {
 	start, end uint64
 	parts      []string
 	named      map[string]string
+	// warnings are of the names that the queries have, the same for each.
+	warnings []string
+}
+
+func (j *joining) keysOf(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
+	keys, warnings, err := j.keys(ctx, j.orgID, j.start, j.end, selectors)
+	if len(warnings) > 0 {
+		j.warnings = warnings
+	}
+	return keys, err
 }
 
 func (o operators) Build(ctx context.Context, orgID valuer.UUID, start, end uint64, requestType qbtypes.RequestType, query qbtypes.QueryBuilderTraceOperator, compositeQuery *qbtypes.CompositeQuery) (*qbtypes.Statement, error) {
@@ -67,7 +77,7 @@ func (o operators) Build(ctx context.Context, orgID valuer.UUID, start, end uint
 	if whole {
 		query.SelectFields = tracesstatementbuilder.ExpandSelectFields(qbtypes.QueryBuilderQuery[qbtypes.TraceAggregation]{}).SelectFields
 	}
-	keys, err := j.keys(ctx, orgID, j.start, j.end, operator.KeySelectors())
+	keys, err := j.keysOf(ctx, operator.KeySelectors())
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +104,7 @@ func (o operators) Build(ctx context.Context, orgID valuer.UUID, start, end uint
 	if err != nil {
 		return nil, err
 	}
+	statement.Warnings = append(statement.Warnings, j.warnings...)
 	return statement, nil
 }
 
@@ -171,7 +182,7 @@ func (j *joining) query(ctx context.Context, name string) (string, error) {
 	if !ok {
 		return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "query %s not found", name)
 	}
-	keys, err := j.keys(ctx, j.orgID, j.start, j.end, tracesstatementbuilder.KeySelectors(*query))
+	keys, err := j.keysOf(ctx, tracesstatementbuilder.KeySelectors(*query))
 	if err != nil {
 		return "", err
 	}

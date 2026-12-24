@@ -52,29 +52,26 @@ func dataType(name string) telemetrytypes.FieldDataType {
 	return t
 }
 
-// named gives the attributes that were found, among them all that the records since a time have: a name that is known may have
-// had another type before, or been the resource's. For a name that is not among them and is not a column's, which static
-// tells, the newest records are read, and what came late is looked for soon.
+// named gives the attributes that were found, for a question about records since a time that has these names, or one for every
+// name where there are none. Whole tells whether all of those records were read for names: a name that is known may have had
+// another type before, or been the resource's. It waits for that only while there is a name that is not known and is not a
+// column's, which static tells, and not for as long as it may take. Where all are columns it is whole as it is.
 //
 // All names are read and not these alone: no index tells of a name whether a record has it, and to look for one through a day
 // takes longer than to read what names there are, which is done once.
-func (c *catalog) named(ctx context.Context, names []string, static func(string) bool, from time.Time) (map[attribute]bool, error) {
-	if _, err := c.All(ctx, from); err != nil {
-		return nil, err
+func (c *catalog) named(ctx context.Context, names []string, static func(string) bool, from time.Time) (known map[attribute]bool, whole bool, err error) {
+	if len(names) == 0 {
+		return c.Known(ctx, from)
 	}
-	all := false
-	known, err := c.Having(ctx, from, func(known map[attribute]bool) bool {
+	names = slices.DeleteFunc(slices.Clone(names), static)
+	known, whole, err = c.Having(ctx, from, func(known map[attribute]bool) bool {
 		has := map[string]bool{}
 		for a := range known {
 			has[a.name] = true
 		}
-		all = len(known) > 0 && !slices.ContainsFunc(names, func(name string) bool { return !has[name] && !static(name) })
-		return all
+		return !slices.ContainsFunc(names, func(name string) bool { return !has[name] })
 	})
-	if err == nil && !all {
-		c.Sooner()
-	}
-	return known, err
+	return known, whole || len(names) == 0, err
 }
 
 func (c *catalog) read(ctx context.Context, from, until time.Time, into map[attribute]bool) error {
