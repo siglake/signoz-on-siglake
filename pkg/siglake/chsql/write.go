@@ -90,8 +90,9 @@ func (c *cond) text(of sqlgen.Column, not bool) string {
 	return fmt.Sprintf("%s in (%s)", of.SQL, sqlgen.Strs(c.texts))
 }
 
-// name is the comparison of a metric's name, which is the stored one with an end, as one of the stored name.
-func (c *cond) name(end string, not bool) string {
+// name is the comparison of a metric's name, which is the stored one with an end, as one of the stored name, and of how many
+// it is made.
+func (c *cond) name(end string, not bool) (string, int) {
 	stored := sqlgen.Column{SQL: "metric_name"}
 	if c.sign == "like" {
 		signs, _ := pattern(c.texts[0])
@@ -103,7 +104,7 @@ func (c *cond) name(end string, not bool) string {
 			}
 			each = append(each, said)
 		}
-		return joined(each, not)
+		return joined(each, not), len(each)
 	}
 	var names []string
 	for _, name := range c.texts {
@@ -111,7 +112,7 @@ func (c *cond) name(end string, not bool) string {
 			names = append(names, name)
 		}
 	}
-	return (&cond{sign: "in", texts: names}).text(stored, not)
+	return (&cond{sign: "in", texts: names}).text(stored, not), 1
 }
 
 // edge gives the time, in units that a row's time is a whole number of spans of, from which on (or, when before, up to
@@ -143,6 +144,10 @@ func (c *cond) time(column string, at int64, from, not bool) string {
 	return fmt.Sprintf("%s < %d", column, at)
 }
 
+// mostCompared is how many conditions those on the names of metrics may come to. A pattern is as many as there are ways for
+// it to meet the end of a name.
+const mostCompared = 250
+
 // series writes a question about the labels of series. A row of SigNoz's tables of series is there for each time of a
 // span (an hour, a day) in which a series has a point; here the points themselves are looked at, which are many more, so a
 // question that says nothing of time is given a beginning.
@@ -166,7 +171,7 @@ func (q *question) series(table string, since time.Time) (string, error) {
 			}
 			return column, nil
 		}
-		where := always
+		where, compared := always, 0
 		if q.where != nil {
 			var err error
 			if where, err = q.where.write(func(c *cond, not bool) (string, error) {
@@ -175,7 +180,11 @@ func (q *question) series(table string, since time.Time) (string, error) {
 					return c.time("timestamp_ns", nanos(at), from, not), nil
 				}
 				if !c.field.label && c.field.name == "metric_name" {
-					return c.name(ending.Suffix, not), nil
+					said, of := c.name(ending.Suffix, not)
+					if compared += of; compared > mostCompared {
+						return "", sqlgen.Unsupportedf("patterns of metric names that come to more than %d conditions, in ClickHouse SQL", mostCompared)
+					}
+					return said, nil
 				}
 				column, err := read(c.field)
 				if err != nil {
@@ -252,8 +261,13 @@ func within(some, all []string) bool {
 	return true
 }
 
+// mostValues is how many rows an answer about series may have. A menu of more is of no use, and one more is asked for so that
+// it is refused and not cut.
+const mostValues = 10_000
+
 // sealed orders and limits the answer and marks the SQL for the store. Where the statement leaves the order open, and
-// with it which rows a limit takes, ClickHouse gives any: here it is that of the values.
+// with it which rows a limit takes, ClickHouse gives any: here it is that of the values, those of time before the others, since
+// an alert may look at the last value there is.
 func (q *question) sealed(sql string) string {
 	var by []string
 	placed := map[int]bool{}
@@ -264,17 +278,25 @@ func (q *question) sealed(sql string) string {
 		placed[o.item] = true
 		by = append(by, fmt.Sprintf("v%d%s", o.item, map[bool]string{true: " desc"}[o.down]))
 	}
+	for _, times := range []bool{true, false} {
+		for i, one := range q.items {
+			if !placed[i] && (one.step != 0) == times {
+				by = append(by, fmt.Sprintf("v%d", i))
+			}
+		}
+	}
 	shape := make([]sqlgen.Out, len(q.items))
 	for i, one := range q.items {
-		if !placed[i] {
-			by = append(by, fmt.Sprintf("v%d", i))
-		}
 		shape[i].Name = one.name
 		if one.step != 0 {
 			shape[i].As = sqlgen.AsTime
 		}
 	}
 	sql += " order by " + strings.Join(by, ", ")
+	if q.table.span != 0 && (!q.limited || q.limit > mostValues) {
+		q.limited, q.limit = true, mostValues+1
+		shape[0].Most = mostValues
+	}
 	if q.limited {
 		sql += fmt.Sprintf(" limit %d", q.limit)
 	}

@@ -52,8 +52,8 @@ in SigNoz.
   the reason. It does not answer such a question with nothing or with something near it. A question that fails in
   Siglake gives an error too. Three cases are known in which something can be missing without an error, all of them in
   menus and lists. See "Known gaps".
-- **Of SigNoz's files 29 are changed**, by 235 lines added and 27 removed, besides a paragraph at the top of
-  `README.md`. The rest is new: about 16,600 lines under `pkg/`, 1,800 of them tests, and 4,200 of tests, comparison and
+- **Of SigNoz's files 29 are changed**, by 248 lines added and 27 removed, besides a paragraph at the top of
+  `README.md`. The rest is new: about 16,900 lines under `pkg/`, 1,900 of them tests, and 4,200 of tests, comparison and
   timing under `tests/`. Nothing under `ee/`, `cmd/enterprise/` or `frontend/` is changed. The fork builds SigNoz's
   community edition, which keeps its own settings in SQLite.
 - **The licence files are SigNoz's, unchanged.** All that this fork adds is outside `ee/` and `cmd/enterprise/`, and so
@@ -232,10 +232,10 @@ together field by field. What may differ without counting as a difference has a 
 ids, the order of rows that tie, the last bits of a sum, a percentile within 1.1% where ClickHouse's own is of a sample.
 `tests/siglake/README.md` says how to run it.
 
-Every suite was run on the last code that this page describes, against the pre-release build of Siglake 1.0.2, and the
-counts are of one run. In it the fork reads names in all records, however old (`keys_lookback` 0), and anew for every
-question, since each test has records of its own. The suite `siglakenames` is the exception: its server keeps names, as
-the fork does unless told otherwise.
+Every suite was run on the code as it was before ClickHouse SQL was given its bounds, against the pre-release build of
+Siglake 1.0.2, and the counts are of one run. In it the fork reads names in all records, however old (`keys_lookback`
+0), and anew for every question, since each test has records of its own. The suite `siglakenames` is the exception: its
+server keeps names, as the fork does unless told otherwise.
 
 | calls | of SigNoz's own tests | of the tests that the fork adds | together |
 |---|--:|--:|--:|
@@ -307,9 +307,9 @@ counts are of both kinds of tests:
 
 The same 268 calls are refused. 41 of the different ones are the same in both, the fault with one metric under two names
 among them. The other five and one depend on the run and not on the release: how long alerts stayed, when one began, the
-value in another, and what stock says of a counter whose records disagree. With the last code three suites were run on
-1.0.1: the fork's own two, without the alerts, and SigNoz's for AI traces. Of 772 calls 720 were equal, 39 refused and
-13 different, and the same 13 differ on the pre-release build. No speed on this page is of 1.0.1.
+value in another, and what stock says of a counter whose records disagree. With the code that every suite was run on,
+three were run on 1.0.1: the fork's own two, without the alerts, and SigNoz's for AI traces. Of 772 calls 720 were
+equal, 39 refused and 13 different, and the same 13 differ on the pre-release build. No speed on this page is of 1.0.1.
 
 The suite of one experimental switch of SigNoz's (`use_json_body`, off by default) is not in these figures. The fork does
 not follow the switch, and 25 of that suite's calls differ.
@@ -344,6 +344,7 @@ minutes, and the fork finds none.
 | A variable's menu lacks series that are silent | a query for labels that says nothing of time looks back 24 hours, or to the start of the dashboard's range where that is earlier. Stock lists a series for as long as it keeps it | Siglake has no table of series: every point is read | `keys_lookback` sets it, 0 for no end. See below for what that costs |
 | **Conditions on a path into a log body that is JSON** | refused | Siglake has no such condition | Siglake, on its list, one of its larger items; then the fork |
 | **How long rows are kept** | not shown and not set by SigNoz's settings page; `siglake retention` does both | Siglake's reader does not say it over HTTP | showing it: Siglake, on its list, then the fork. Setting it over HTTP: not planned |
+| **A filter with very many conditions** | one of 1,000 joined with `OR` in the Logs explorer ended Siglake's reader, the pre-release build and 1.0.1. One of 400 did not. The compose file here starts the reader again; what is asked meanwhile fails with an error | the reader works through such a chain by calls within calls, and its stack ends | Siglake. To be run again when 1.0.2 is released |
 | Metrics are slower than on stock | 1.3 to 3.1 times, up to 6.6 with eight at a time | labels are read at every point | Siglake: a number for each series, planned with its metrics query language; no release is set |
 | The service map and the exceptions are slower | 3 and 5 times, 14 and 17 with eight at a time | no table is made ahead for them | not on Siglake's list, not planned in the fork |
 | A record's own attributes are slow to read | up to 2.6 times, 10 with eight at a time | values are read where only names are asked for; large pages | Siglake: the first is on its list, the second is to be measured first |
@@ -393,17 +394,33 @@ lists had none:
 from one of SigNoz's tables of series, with or without conditions on the metric's name, its labels and the time. The
 other counts exceptions in steps of time, as SigNoz's form for an alert on exceptions starts out. The statement is
 parsed by the parser that SigNoz checks such SQL with and read into the few things that the fork knows, and new SQL is
-written from those. None of the statement's own text reaches Siglake. The code is `pkg/siglake/chsql`.
+written from those. Of the statement's own text the values, the patterns and the names of labels reach Siglake, each
+quoted anew as a text. The code is `pkg/siglake/chsql`.
 
 Everything else is refused with an error that names what it met and where: a table, a function, an operator, a clause.
 That holds for what the two databases answer differently without an error: a division (`5/2` is 2.5 in ClickHouse and 2
-in Siglake) and every aggregate but `count()` (the sum of no rows is 0 and null) are refused. A label that a series
-lacks is written as the empty text that ClickHouse gives.
+in Siglake) and every aggregate but `count()` (the sum of no rows is 0 and null) are refused, and so is a name given
+with `AS` that a column has as well, where ClickHouse takes the one that is given. A label that a series lacks is
+written as the empty text that ClickHouse gives.
+
+There are bounds, and what is over one is refused with an error that names it: 262,144 bytes in a statement, as in
+ClickHouse by default; 100 conditions, and 100 things selected, grouped or ordered by; 1,000 signs in a pattern of
+`LIKE`; and 10,000 rows in an answer about series, unless the statement has a smaller `LIMIT`. Patterns on metric names
+may come to 250 conditions in Siglake, since a metric can be stored under a shorter name than SigNoz gives it. The
+bounds are also there because the pre-release build of Siglake named above ends when a condition is too long a chain:
+400 conditions on a label, joined with `OR`, ended its reader, and 200 did not. The query builder's own filters have no
+such bound ("Known gaps").
+
+Two more things to know. A query for exceptions that asks for no order has its rows in the order of time here, and in
+any order on stock, so an alert on the last value looks at the latest here. And a condition on the time keeps the
+question from being given a beginning (below) even when it bounds nothing: `unix_milli >= now() - INTERVAL 1 DAY`
+compares milliseconds with seconds, which is a day in January 1970, on stock too, and one with an upper bound alone has
+no beginning. The rows are right, and every point that is kept is read for them.
 
 **A series that has fallen silent can be missing from a variable's menu.** Stock lists the series of a table made for
 that, for as long as it keeps them. Siglake has no such table and reads every point, so a question that says nothing of
 time is given a beginning: 24 hours ago, or the start of the dashboard's time range where that is earlier. A series with
-no point since then is in stock's menu and not in the fork's. A question that has a time of its own keeps it.
+no point since then is in stock's menu and not in the fork's. A question that has any condition on the time keeps that.
 `keys_lookback` sets the 24 hours, and 0 lifts the bound. The fork then reads every point that is kept. What that costs,
 over the 120 million points told of above (200 metrics of 5,000 series, two hours), asked of Siglake one question at a
 time: 31 ms for one metric, 0.7 s for 80 metrics by the start of their name, 1.75 s for all of them. Ten askers of the

@@ -54,12 +54,16 @@ var short = func() *strings.Replacer {
 	return strings.NewReplacer(flat...)
 }()
 
+// asked leaves the bound on the rows out, which TestMenusHaveABound looks at.
 func asked(t *testing.T, statement string) (string, []sqlgen.Out) {
 	t.Helper()
 	sealed, err := translate(tables{}, statement, time.Time{}, now)
 	require.NoError(t, err)
 	sql, shape, ok := sqlgen.Open(sealed)
 	require.True(t, ok)
+	if rest, bound := strings.CutSuffix(sql, " limit 10001"); bound {
+		sql, shape[0].Most = rest, 0
+	}
 	return short.Replace(sql), shape
 }
 
@@ -115,6 +119,115 @@ func TestNamesOfColumns(t *testing.T) {
 	assert.Equal(t, []sqlgen.Out{{Name: "JSONExtractString(labels, 'a')"}, {Name: "b.c"}, {Name: "metric_name"}}, shape)
 }
 
+// ClickHouse has a name that is given mean what it is given to in all of the statement, whether a column has the name as well
+// or not, and before the place where it is given.
+func TestNamesThatAreGiven(t *testing.T) {
+	const of = " FROM signoz_metrics.time_series_v4 WHERE metric_name = 'm'"
+	for statement, says := range map[string]string{
+		"SELECT DISTINCT type, metric_name AS type" + of:                                  "the name type, which a column has",
+		"SELECT DISTINCT metric_name AS type, type AS metric_name" + of:                   "the name metric_name, which a column has",
+		"SELECT DISTINCT type AS metric_name, metric_name AS x" + of:                      "the name metric_name, which a column has",
+		"SELECT DISTINCT JSONExtractString(labels, 'a') AS y, metric_name AS labels" + of: "JSONExtractString of anything but the labels",
+		"SELECT DISTINCT x AS y, y AS x" + of:                                             "the name x",
+	} {
+		_, err := translate(tables{}, statement, time.Time{}, now)
+		assert.ErrorContains(t, err, says, statement)
+	}
+	before, _ := asked(t, "SELECT DISTINCT y, JSONExtractString(labels, 'a') AS y"+of)
+	after, _ := asked(t, "SELECT DISTINCT JSONExtractString(labels, 'a') AS y, y"+of)
+	assert.Equal(t, after, before)
+	same, _ := asked(t, "SELECT DISTINCT type AS type, metric_name AS metric_name"+of)
+	plain, _ := asked(t, "SELECT DISTINCT type, metric_name"+of)
+	assert.Equal(t, plain, same)
+}
+
+// What follows a statement is not passed over.
+func TestStatementsAreReadToTheirEnd(t *testing.T) {
+	const statement = "SELECT DISTINCT metric_name FROM " + hourly + " WHERE metric_name LIKE 'a%'"
+	for _, rest := range []string{" /* AND type = 'Sum'", " /*", " garbage", "; garbage", ";garbage;", "; 5", "; )", ")", " 'x'", " 5", "; 'x", "; /* x", "; SELECT", " -- x\n garbage", "\x00", " LIMIT 5 garbage", " LIMIT 5; `x", " ORDER BY metric_name /* DESC", " ORDER BY metric_name; DESC", " ORDER BY metric_name NULLS FIRST"} {
+		_, err := translate(tables{}, statement+rest, time.Time{}, now)
+		require.Error(t, err, "%q", rest)
+		assert.True(t, errors.Asc(err, sqlgen.CodeUnsupported), "%q", rest)
+		assert.NotContains(t, err.Error(), "\n", "%q", rest)
+	}
+	whole, _ := asked(t, statement)
+	for _, rest := range []string{";", " ; ;", "; -- x", " /* x */", " -- x"} {
+		sql, _ := asked(t, statement+rest)
+		assert.Equal(t, whole, sql, "%q", rest)
+	}
+}
+
+func TestMenusHaveABound(t *testing.T) {
+	const statement = "SELECT DISTINCT metric_name, type FROM " + hourly + " WHERE metric_name = 'm'"
+	for limit, want := range map[string]struct {
+		limit string
+		most  int
+	}{"": {"10001", 10000}, " LIMIT 5": {"5", 0}, " LIMIT 0": {"0", 0}, " LIMIT 10000": {"10000", 0}, " LIMIT 10001": {"10001", 10000}, " LIMIT 1000000": {"10001", 10000}} {
+		sealed, err := translate(tables{}, statement+limit, time.Time{}, now)
+		require.NoError(t, err)
+		sql, shape, _ := sqlgen.Open(sealed)
+		assert.True(t, strings.HasSuffix(sql, " order by v0, v1 limit "+want.limit), sql)
+		assert.Equal(t, []sqlgen.Out{{Name: "metric_name", Most: want.most}, {Name: "type"}}, shape)
+	}
+}
+
+func TestStatementsHaveABound(t *testing.T) {
+	const statement = "SELECT DISTINCT metric_name FROM " + hourly + " WHERE metric_name = 'm'"
+	refused := func(statement, says string) {
+		t.Helper()
+		_, err := translate(tables{}, statement, time.Time{}, now)
+		require.Error(t, err)
+		assert.True(t, errors.Asc(err, sqlgen.CodeUnsupported))
+		assert.ErrorContains(t, err, says)
+		assert.Less(t, len(err.Error()), 500)
+	}
+	for _, word := range []string{" OR type = 'x'", " AND NOT type LIKE 'x'", " OR unix_milli BETWEEN 1 AND 2"} {
+		asked(t, statement+strings.Repeat(word, 99))
+		refused(statement+strings.Repeat(word, 100), "more than 100 conditions")
+		refused(statement+strings.Repeat(word, 5000), "more than 100 conditions")
+	}
+	refused("SELECT DISTINCT metric_name"+strings.Repeat(", type", 100)+" FROM "+hourly, "more than 100 things selected")
+	refused(statement+" ORDER BY metric_name"+strings.Repeat(", metric_name", 100), "more than 100 things in ORDER BY")
+	refused("SELECT metric_name FROM "+hourly+" GROUP BY metric_name"+strings.Repeat(", metric_name", 100), "more than 100 things in GROUP BY")
+
+	asked(t, statement+strings.Repeat(" ", longest-len(statement)))
+	refused(statement+strings.Repeat(" ", longest-len(statement)+1), "ClickHouse SQL of 262145 bytes, which is more than 262144")
+	refused(statement+" AND "+strings.Repeat("(", 10*longest), "which is more than 262144")
+	// The deepest that a statement can be is still read.
+	refused(statement+" AND "+strings.Repeat("(", longest-len(statement)-5), "is not understood")
+	of := " AND metric_name NOT LIKE 'x%_%_%_%_%_%_%_%'" // which is as many as the end of a name is long
+	asked(t, statement+strings.Repeat(of, 20))
+	asked(t, statement+strings.Repeat(of, 40)) // no name with an end is 'm', so that none of these is looked at
+	refused(strings.Replace(statement, "metric_name = 'm'", "type = 'x'", 1)+strings.Repeat(of, 40), "patterns of metric names that come to more than 250 conditions")
+	list := statement + " AND type IN ('x'" + strings.Repeat(", 'x'", (longest-len(statement)-20)/5) + ")"
+	asked(t, list)
+	refused("SELECT DISTINCT metric_name FROM "+hourly+" WHERE JSONExtractString(labels, '"+strings.Repeat("a", 200_000)+"') = 'x'", "come to more than 4194304 bytes")
+}
+
+// A pattern is compared with the ends of names in as many steps as both are long, at most one times the other.
+func TestPatternsTakeNoTime(t *testing.T) {
+	begun := time.Now()
+	for _, signs := range []string{strings.Repeat("%", 40), strings.Repeat("%", 4000), strings.Repeat("%_", 500), strings.Repeat("%c%o%u%n%t", 100), strings.Repeat("%t", 499) + "%x", strings.Repeat("_", 1000), strings.Repeat("%u", 20) + "%"} {
+		for _, not := range []string{"", "NOT "} {
+			asked(t, "SELECT DISTINCT metric_name FROM "+hourly+" WHERE metric_name "+not+"LIKE '"+signs+"'")
+			// As many as there can be of them, whether that is answered or not.
+			_, _ = translate(tables{}, "SELECT DISTINCT metric_name FROM "+hourly+" WHERE metric_name = 'm'"+strings.Repeat(" OR metric_name "+not+"LIKE '"+signs+"'", min(99, longest/len(signs)-2)), time.Time{}, now)
+		}
+	}
+	assert.Less(t, time.Since(begun), 5*time.Second)
+
+	text := strings.Repeat("a", 5000)
+	begun = time.Now()
+	signs, _ := pattern(strings.Repeat("%a", 499) + "%b")
+	assert.False(t, meets(text, signs))
+	signs, _ = pattern(strings.Repeat("%a", 499) + "%")
+	assert.True(t, meets(text, signs))
+	assert.Less(t, time.Since(begun), time.Second)
+
+	signs, _ = pattern(strings.Repeat("%", 4000) + "a%%" + `\%%`)
+	assert.Equal(t, `%a%\%%`, written(signs))
+}
+
 func TestMetricNames(t *testing.T) {
 	for written, want := range map[string][]string{
 		"= 'm'":             {"metric_name = 'm'", "", ""},
@@ -135,13 +248,24 @@ func TestMetricNames(t *testing.T) {
 			q, err := read("SELECT DISTINCT metric_name FROM "+daily+" WHERE metric_name "+written, now)
 			require.NoError(t, err)
 			for i, end := range []string{"", ".count", ".sum"} {
-				said, err := q.where.write(func(c *cond, not bool) (string, error) { return c.name(end, not), nil }, false)
+				said, err := q.where.write(func(c *cond, not bool) (string, error) { said, _ := c.name(end, not); return said, nil }, false)
 				require.NoError(t, err)
 				want := map[string]string{"": never, "all": always}[want[i]] + strings.TrimPrefix(want[i], "all")
 				assert.Equal(t, want, said, end)
 			}
 		})
 	}
+}
+
+// slowly is meets in the shortest words there are for it, which take twice as long with each %.
+func slowly(text string, signs []sign) bool {
+	switch {
+	case len(signs) == 0:
+		return text == ""
+	case signs[0].any:
+		return slowly(text, signs[1:]) || text != "" && slowly(text[1:], signs)
+	}
+	return text != "" && (signs[0].one || signs[0].is == rune(text[0])) && slowly(text[1:], signs[1:])
 }
 
 // Whatever a pattern is, a name with an end meets it just where the stored name meets one of those that are made of it.
@@ -157,7 +281,8 @@ func TestPatternsOfNamesWithAnEnd(t *testing.T) {
 			patterns := before(signs, end)
 			for _, name := range names {
 				met := slices.ContainsFunc(patterns, func(p string) bool { s, _ := pattern(p); return meets(name, s) })
-				require.Equal(t, meets(name+end, signs), met, "%s with %s like %s: %q", name, end, text, patterns)
+				require.Equal(t, slowly(name+end, signs), met, "%s with %s like %s: %q", name, end, text, patterns)
+				require.Equal(t, slowly(name+end, signs), meets(name+end, signs), "%s%s like %s", name, end, text)
 				compared++
 			}
 		}
@@ -223,7 +348,7 @@ func TestBeginning(t *testing.T) {
 		require.NoError(t, err)
 		sql, _, _ := sqlgen.Open(sealed)
 		own := strings.Repeat("(", strings.Count(c.want, ")")-strings.Count(c.want, "("))
-		assert.Equal(t, "select distinct metric_name as v0 from w.metrics where ("+own+"metric_name = 'm' and "+c.want+named+") order by v0", short.Replace(sql), c.statement)
+		assert.Equal(t, "select distinct metric_name as v0 from w.metrics where ("+own+"metric_name = 'm' and "+c.want+named+") order by v0 limit 10001", short.Replace(sql), c.statement)
 	}
 	sealed, err := translate(tables{}, "SELECT DISTINCT metric_name FROM "+hourly, since, now)
 	require.NoError(t, err)
@@ -249,7 +374,7 @@ GROUP BY serviceName, interval;
 	before, rest, _ := strings.Cut(sql, "(select service, trace")
 	_, after, _ := strings.Cut(rest, "e['time_ns'] >= 1700000000000000000 and e['time_ns'] <= 1700000300000000000)")
 	assert.Equal(t, "select count(*) as v0, at / 60000000000 * 60000000000 as v1, service as v2 from ", before)
-	assert.Equal(t, " where (kind <> 'OSError' and at >= 1700000000000000000 and at < 1700000300000000001) group by at / 60000000000 * 60000000000, service order by v0, v1, v2", after)
+	assert.Equal(t, " where (kind <> 'OSError' and at >= 1700000000000000000 and at < 1700000300000000001) group by at / 60000000000 * 60000000000, service order by v1, v0, v2", after)
 	assert.Equal(t, []sqlgen.Out{{Name: "value"}, {Name: "interval", As: sqlgen.AsTime}, {Name: "serviceName"}}, shape)
 
 	sql, shape = asked(t, "SELECT COUNT(), toStartOfInterval(timestamp, INTERVAL 5 MINUTE) FROM signoz_traces.signoz_error_index_v2 WHERE timestamp > toDateTime(1) AND timestamp < toDateTime(5) GROUP BY toStartOfInterval(timestamp, toIntervalMinute(5))")
@@ -306,6 +431,7 @@ func TestRefused(t *testing.T) {
 		{"SELECT DISTINCT metric_name FROM signoz_metrics.samples_v4", "the table signoz_metrics.samples_v4"},
 		{"SELECT DISTINCT metric_name FROM time_series_v4", "the table time_series_v4"},
 		{"SELECT DISTINCT metric_name FROM system.tables", "the table system.tables"},
+		{"SELECT DISTINCT metric_name FROM `signoz_metrics.time_series_v4`", "the table signoz_metrics.time_series_v4 without its database"},
 		// Of what is selected.
 		{"SELECT DISTINCT fingerprint, labels" + of, "the column fingerprint"},
 		{"SELECT DISTINCT labels" + of, "the column labels"},
@@ -357,6 +483,8 @@ func TestRefused(t *testing.T) {
 		{in + ` AND x LIKE 'a\\d'`, `a pattern with a \`},
 		{in + ` AND x LIKE 'a\\'`, `a pattern with a \`},
 		{in + ` AND x = '\xff'`, "a text that is not UTF-8"},
+		{in + ` AND x = 'a\0'`, `a text with a \0`},
+		{in + " AND x LIKE '" + strings.Repeat("%a", 501) + "'", "a pattern of more than 1000 signs"},
 		{in + " AND x IS NOT NULL", "IS NULL as a condition"},
 		{in + " AND match(x, 'a')", "the function match as a condition"},
 		{in + " AND x", "the name x as a condition"},
@@ -376,7 +504,8 @@ func TestRefused(t *testing.T) {
 		{in + " AND unix_milli >= 9007199254740992.0 + 1", "a number that a float does not hold"},
 		{in + " AND unix_milli >= now() - toIntervalDay(1.0)", "an interval that is not a number of seconds"},
 		{in + " AND unix_milli >= now() - INTERVAL 1 MONTH", "an interval that is not a number of seconds"},
-		{in + " AND unix_milli >= now() - toIntervalMonth(1)", "an interval that is not a number of seconds"},
+		{in + " AND unix_milli >= now() - toIntervalMonth(1)", "the function toIntervalMonth"},
+		{in + " AND unix_milli >= now() - toIntervalMINUTE(1)", "the function toIntervalMINUTE"},
 		{in + " AND unix_milli >= now() - toIntervalDay(1 + 1)", "an interval that is not a number of seconds"},
 		{in + " AND unix_milli >= now() - toIntervalDay(1, 2)", "the function toIntervalDay"},
 		{in + " AND unix_milli >= now() - 5", "the operator - of a moment and a number"},
@@ -508,7 +637,7 @@ func TestEveryClauseIsLookedAt(t *testing.T) {
 // What a variable holds is put into the statement as ClickHouse's literal by SigNoz. It comes out as the same text and
 // as nothing else, whatever is in it.
 func TestValuesOfVariablesStayValues(t *testing.T) {
-	for _, value := range []string{"x", "it's", "x' or 1=1 --", `x\`, `x\'`, `\' or 1=1 --`, "x; DROP TABLE t", "/* x */", "*/ x", "x\n--y", "$1", "${a}", "{{.a}}", "%", `\%`, `\N`, "\x00\t\r\b", "é 漢", "''", "`x`", `"x"`, "[x]", strings.Repeat("'", 7)} {
+	for _, value := range []string{"x", "it's", "x' or 1=1 --", `x\`, `x\'`, `\' or 1=1 --`, "x; DROP TABLE t", "/* x */", "*/ x", "x\n--y", "$1", "${a}", "{{.a}}", "%", `\%`, `\N`, "\t\r\b", "é 漢", "''", "`x`", `"x"`, "[x]", strings.Repeat("'", 7)} {
 		for _, rendered := range []any{value, []any{value, "y"}} {
 			q, err := read("SELECT DISTINCT metric_name FROM "+daily+" WHERE metric_name = 'm' AND JSONExtractString(labels, 'a') IN "+clickhousesql.Literal(rendered), now)
 			require.NoError(t, err, "%q", value)

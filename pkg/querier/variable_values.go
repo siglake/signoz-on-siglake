@@ -12,6 +12,7 @@ import (
 	"github.com/SigNoz/signoz/pkg/clickhousesql"
 	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/flagger"
+	"github.com/SigNoz/signoz/pkg/siglake/chsql"
 	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	"github.com/SigNoz/signoz/pkg/types/featuretypes"
 	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
@@ -24,6 +25,12 @@ func (q *querier) QueryVariableValues(ctx context.Context, orgID valuer.UUID, re
 		return nil, err
 	}
 
+	asks, inSiglake := siglakestore.Of(q.telemetryStore)
+	if inSiglake {
+		if err := chsql.Fits(query); err != nil {
+			return nil, err
+		}
+	}
 	if q.fl.BooleanOrEmpty(ctx, flagger.FeatureRejectInvalidClickHouseSQL, featuretypes.NewFlaggerEvaluationContext(orgID)) {
 		if err := clickhousesql.ErrIfStatementIsNotValid(query); err != nil {
 			return nil, err
@@ -31,7 +38,7 @@ func (q *querier) QueryVariableValues(ctx context.Context, orgID valuer.UUID, re
 	} else {
 		clickhousesql.LogIfStatementIsNotValid(ctx, q.logger, query)
 	}
-	if asks, ok := siglakestore.Of(q.telemetryStore); ok {
+	if inSiglake {
 		return q.variableValuesInSiglake(ctx, asks, query, req.Variables)
 	}
 	return q.variableValues(ctx, query)

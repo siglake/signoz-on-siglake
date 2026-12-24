@@ -20,6 +20,8 @@ type Out struct {
 	As string `json:"a,omitempty"`
 	// From is how many of the answer's columns it takes, one when 0.
 	From int `json:"f,omitempty"`
+	// Most, said of any column, is how many rows the answer may have, any number when 0. One that has more is refused.
+	Most int `json:"m,omitempty"`
 }
 
 const (

@@ -113,6 +113,12 @@ func (q *chSQLQuery) render(ctx context.Context) (string, error) {
 		return "", err
 	}
 
+	asks, inSiglake := siglakestore.Of(q.telemetryStore)
+	if inSiglake {
+		if err := chsql.Fits(rendered); err != nil {
+			return "", err
+		}
+	}
 	if q.rejectInvalid {
 		if err := clickhousesql.ErrIfStatementIsNotValid(rendered); err != nil {
 			return "", err
@@ -121,7 +127,7 @@ func (q *chSQLQuery) render(ctx context.Context) (string, error) {
 		clickhousesql.LogIfStatementIsNotValid(ctx, q.logger, rendered)
 	}
 
-	if asks, ok := siglakestore.Of(q.telemetryStore); ok {
+	if inSiglake {
 		return chsql.Translate(asks, rendered, since(asks, querybuilder.ToNanoSecs(q.fromMS)))
 	}
 	return rendered, nil

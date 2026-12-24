@@ -265,6 +265,9 @@ func (r *reader) cond(e chparser.Expr) (*cond, error) {
 		}
 		return opposite(of, true), nil
 	case *chparser.BetweenClause:
+		if err := r.another(e); err != nil {
+			return nil, err
+		}
 		of, err := r.field(e.Expr)
 		if err != nil {
 			return nil, err
@@ -283,7 +286,18 @@ func (r *reader) cond(e chparser.Expr) (*cond, error) {
 	}
 }
 
+// another counts a condition.
+func (r *reader) another(e chparser.Expr) error {
+	if r.conds++; r.conds > most {
+		return r.no(e, "more than %d conditions", most)
+	}
+	return nil
+}
+
 func (r *reader) compared(e *chparser.BinaryOperation, sign string) (*cond, error) {
+	if err := r.another(e); err != nil {
+		return nil, err
+	}
 	of, err := r.field(e.LeftExpr)
 	if err != nil {
 		return nil, err
@@ -314,9 +328,14 @@ func (r *reader) compared(e *chparser.BinaryOperation, sign string) (*cond, erro
 		return nil, r.no(e, "a text compared with %s by %s", with.kind, sign)
 	}
 	if meant.sign == "like" {
-		if _, ok := pattern(with.text); !ok {
+		signs, ok := pattern(with.text)
+		if !ok {
 			return nil, r.no(e.RightExpr, `a pattern with a \ before anything but %%, _ and \`)
 		}
+		if len(signs) > mostSigns {
+			return nil, r.no(e.RightExpr, "a pattern of more than %d signs", mostSigns)
+		}
+		with.list = []string{written(signs)}
 	}
 	return opposite(&cond{field: of, sign: meant.sign, texts: with.list}, meant.not), nil
 }
@@ -370,6 +389,9 @@ const (
 // seconds are those of the units that always have as many.
 var seconds = map[string]int64{"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 7 * 86400}
 
+// intervals are the functions that make them, by the unit. Their names are written in one way only.
+var intervals = map[string]string{"toIntervalSecond": "second", "toIntervalMinute": "minute", "toIntervalHour": "hour", "toIntervalDay": "day", "toIntervalWeek": "week"}
+
 func (r *reader) constant(e chparser.Expr) (constant, error) {
 	var none constant
 	switch e := bare(e).(type) {
@@ -377,6 +399,9 @@ func (r *reader) constant(e chparser.Expr) (constant, error) {
 		text, ok := unescaped(e.Literal)
 		if !ok {
 			return none, r.no(e, "a text that is not UTF-8")
+		}
+		if strings.ContainsRune(text, 0) { // which Siglake's SQL has no way to write
+			return none, r.no(e, `a text with a \0`)
 		}
 		return constant{kind: aText, text: text}, nil
 	case *chparser.NumberLiteral:
@@ -493,9 +518,8 @@ func (r *reader) computed(f *chparser.FunctionExpr) (constant, error) {
 	name := f.Name.Name
 	switch {
 	case strings.EqualFold(name, "now"), name == "toDateTime", name == "toUnixTimestamp", name == "intDiv":
-	case strings.HasPrefix(name, "toInterval") && len(arguments) == 1:
-		unit := strings.TrimPrefix(name, "toInterval")
-		return r.interval(f, arguments[0], strings.ToLower(unit))
+	case intervals[name] != "" && len(arguments) == 1:
+		return r.interval(f, arguments[0], intervals[name])
 	default:
 		return constant{}, r.no(f, "%s", kindOf(f))
 	}

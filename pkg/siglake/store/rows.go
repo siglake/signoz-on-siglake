@@ -26,6 +26,9 @@ type rows struct {
 	*client.Rows
 	columns []column
 	scanned func(rows, size uint64)
+	// most is how many rows there may be, 0 for any number, given how many there were, and over the refusal of one more.
+	most, given int
+	over        error
 }
 
 type column struct {
@@ -46,6 +49,7 @@ func newRows(asked *client.Rows, shape []sqlgen.Out) (*rows, error) {
 	r := &rows{Rows: asked}
 	at := 0
 	for _, out := range shape {
+		r.most = max(r.most, out.Most)
 		out.From = max(out.From, 1)
 		if at+out.From > len(names) {
 			return nil, errors.NewInternalf(client.CodeFailed, "an answer of %d columns was to have more", len(names))
@@ -312,8 +316,22 @@ func (r *rows) Totals(...any) error {
 
 func (r *rows) HasData() bool { return true }
 
+func (r *rows) Err() error {
+	if r.over != nil {
+		return r.over
+	}
+	return r.Rows.Err()
+}
+
 func (r *rows) Next() bool {
+	if r.over != nil {
+		return false
+	}
 	if r.Rows.Next() {
+		if r.given++; r.most > 0 && r.given > r.most {
+			r.over = sqlgen.Unsupportedf("an answer of more than %d rows to this question: ask for fewer, with another condition or a LIMIT", r.most)
+			return false
+		}
 		return true
 	}
 	if r.scanned != nil && r.Err() == nil {

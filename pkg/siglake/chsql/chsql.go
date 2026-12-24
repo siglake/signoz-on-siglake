@@ -28,16 +28,40 @@ func Translate(tables Tables, statement string, since time.Time) (string, error)
 	return translate(tables, statement, since, time.Now())
 }
 
+// longest is how many bytes a statement may have, which is as many as ClickHouse takes unless it is told otherwise.
+const longest = 256 << 10
+
+// Fits refuses a statement that is too long to be looked at. It is for before any parser reads it, SigNoz's own as well: one
+// that is all of brackets takes a level of the program's stack for each, and with enough of them the program ends.
+func Fits(statement string) error {
+	if len(statement) > longest {
+		return sqlgen.Unsupportedf("ClickHouse SQL of %d bytes, which is more than %d,", len(statement), longest)
+	}
+	return nil
+}
+
 func translate(tables Tables, statement string, since, now time.Time) (string, error) {
+	if err := Fits(statement); err != nil {
+		return "", err
+	}
 	q, err := read(statement, now)
 	if err != nil {
 		return "", err
 	}
+	var sql string
 	if q.table.span == 0 {
-		return q.exceptions(tables.Table("traces"))
+		sql, err = q.exceptions(tables.Table("traces"))
+	} else {
+		sql, err = q.series(tables.Table("metrics"), since)
 	}
-	return q.series(tables.Table("metrics"), since)
+	if err == nil && len(sql) > mostWritten {
+		return "", sqlgen.Unsupportedf("ClickHouse SQL whose patterns and lists come to more than %d bytes", mostWritten)
+	}
+	return sql, err
 }
+
+// mostWritten is how many bytes of SQL are written for a statement, whose conditions are written once for each kind of metric.
+const mostWritten = 4 << 20
 
 // reader is a statement that is being read.
 type reader struct {
@@ -46,7 +70,13 @@ type reader struct {
 	table     table
 	// named are the expressions of the select list by the names they are given.
 	named map[string]chparser.Expr
+	// conds is how many conditions were read.
+	conds int
 }
+
+// most is how many conditions a statement may have, and how many things it may select or name in a clause. Siglake's
+// program can end over a long chain of conditions.
+const most = 100
 
 // no refuses a part of the statement, and says what and where it is.
 func (r *reader) no(at chparser.Expr, format string, args ...any) error {
@@ -73,7 +103,8 @@ func parse(statement string) (statements []chparser.Expr, err error) {
 func read(statement string, now time.Time) (*question, error) {
 	statements, err := parse(statement)
 	if err != nil {
-		return nil, sqlgen.Unsupportedf("ClickHouse SQL that is not understood: %s", err.Error())
+		said, _, _ := strings.Cut(err.Error(), "\n") // and then the line, which may be long
+		return nil, sqlgen.Unsupportedf("ClickHouse SQL that is not understood: %s", said)
 	}
 	if len(statements) != 1 {
 		return nil, sqlgen.Unsupportedf("ClickHouse SQL of %d statements", len(statements))
@@ -116,7 +147,13 @@ func (r *reader) query(s *chparser.SelectQuery) (*question, error) {
 	}
 
 	q := &question{table: r.table}
-	for _, selected := range s.SelectItems {
+	if len(s.SelectItems) > most {
+		return nil, r.no(s.SelectItems[most], "more than %d things selected", most)
+	}
+	// The names that are given come first: ClickHouse has each mean the same in all of the statement, before the place where
+	// it is given as well.
+	items, names := make([]chparser.Expr, len(s.SelectItems)), make([]*chparser.Ident, len(s.SelectItems))
+	for i, selected := range s.SelectItems {
 		of, name := selected.Expr, selected.Alias
 		if len(selected.Modifiers) > 0 {
 			return nil, r.no(selected.Modifiers[0], "EXCEPT, APPLY or REPLACE of columns")
@@ -124,18 +161,24 @@ func (r *reader) query(s *chparser.SelectQuery) (*question, error) {
 		if named, ok := of.(*chparser.ColumnExpr); ok && name == nil {
 			of, name = named.Expr, named.Alias
 		}
+		items[i], names[i] = of, name
+		if name == nil {
+			continue
+		}
+		if same, ok := bare(of).(*chparser.Ident); !ok || same.Name != name.Name {
+			if r.named[name.Name] != nil {
+				return nil, r.no(selected, "the name %s twice", name.Name)
+			}
+			r.named[name.Name] = of
+		}
+	}
+	for i, of := range items {
 		one, err := r.item(of)
 		if err != nil {
 			return nil, err
 		}
-		if name != nil {
-			one.name = name.Name
-			if same, ok := bare(of).(*chparser.Ident); !ok || same.Name != name.Name {
-				if r.named[name.Name] != nil {
-					return nil, r.no(selected, "the name %s twice", name.Name)
-				}
-				r.named[name.Name] = of
-			}
+		if names[i] != nil {
+			one.name = names[i].Name
 		}
 		q.items = append(q.items, one)
 	}
@@ -151,6 +194,9 @@ func (r *reader) query(s *chparser.SelectQuery) (*question, error) {
 	if s.OrderBy != nil {
 		if s.OrderBy.Interpolate != nil {
 			return nil, r.no(s.OrderBy, "INTERPOLATE")
+		}
+		if len(s.OrderBy.Items) > most {
+			return nil, r.no(s.OrderBy.Items[most], "more than %d things in ORDER BY", most)
 		}
 		for _, each := range s.OrderBy.Items {
 			by, ok := each.(*chparser.OrderExpr)
@@ -205,9 +251,10 @@ func (r *reader) from(from *chparser.FromClause) error {
 		return r.no(joined.Table, "%s in FROM", kindOf(joined.Table.Expr))
 	}
 	name := of.Table.Name
-	if of.Database != nil {
-		name = of.Database.Name + "." + name
+	if of.Database == nil { // though a name in quotes may have a point in it
+		return r.no(of, "the table %s without its database", name)
 	}
+	name = of.Database.Name + "." + name
 	if r.table, ok = known[name]; !ok {
 		return r.no(of, "the table %s", name)
 	}
@@ -228,6 +275,9 @@ func (r *reader) rows(s *chparser.SelectQuery, q *question) error {
 		list, ok := s.GroupBy.Expr.(*chparser.ColumnExprList)
 		if !ok || list.HasDistinct {
 			return r.no(s.GroupBy, "this GROUP BY")
+		}
+		if len(list.Items) > most {
+			return r.no(list.Items[most], "more than %d things in GROUP BY", most)
 		}
 		for _, each := range list.Items {
 			at, err := r.selected(each, q, "GROUP BY")

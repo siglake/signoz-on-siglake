@@ -63,15 +63,21 @@ type sign struct {
 	one, any bool
 }
 
-// pattern takes a pattern of LIKE apart. False is one with a backslash before anything but a sign of patterns, which
-// ClickHouse and Siglake read differently.
+// mostSigns is how many signs a pattern may have. To compare it with a text can take as many steps as both have signs, one
+// times the other.
+const mostSigns = 1000
+
+// pattern takes a pattern of LIKE apart, several % in a row as one, which say no more. False is one with a backslash before
+// anything but a sign of patterns, which ClickHouse and Siglake read differently.
 func pattern(text string) ([]sign, bool) {
 	var signs []sign
 	runes := []rune(text)
 	for i := 0; i < len(runes); i++ {
 		switch c := runes[i]; c {
 		case '%':
-			signs = append(signs, sign{any: true})
+			if len(signs) == 0 || !signs[len(signs)-1].any {
+				signs = append(signs, sign{any: true})
+			}
 		case '_':
 			signs = append(signs, sign{one: true})
 		case '\\':
@@ -104,24 +110,43 @@ func written(signs []sign) string {
 	return b.String()
 }
 
+// meets compares a text of ASCII with a pattern.
 func meets(text string, signs []sign) bool {
-	switch {
-	case len(signs) == 0:
-		return text == ""
-	case signs[0].any:
-		return meets(text, signs[1:]) || text != "" && meets(text[1:], signs)
+	// Where what follows a % is not there, it takes one more character. Those before it need not be looked at again: what
+	// the last one can take, it can take as well.
+	i, at, any, taken := 0, 0, -1, 0
+	for i < len(text) || at < len(signs) {
+		switch {
+		case at < len(signs) && signs[at].any:
+			any, taken = at, i
+			at++
+		case at < len(signs) && i < len(text) && (signs[at].one || signs[at].is == rune(text[i])):
+			at++
+			i++
+		case any >= 0 && taken < len(text):
+			taken++
+			at, i = any+1, taken
+		default:
+			return false
+		}
 	}
-	return text != "" && (signs[0].one || signs[0].is == rune(text[0])) && meets(text[1:], signs[1:])
+	return true
 }
 
 // before gives the patterns of which a text meets one where the text with an end to it meets the whole: the end, which
-// is of ASCII, meets the rest of it.
+// is of ASCII, meets the rest of it. They are few, since the rest has no more signs than the end but for the %.
 func before(signs []sign, end string) []string {
 	if end == "" {
 		return []string{written(signs)}
 	}
+	first := len(signs)
+	for left := len(end); first > 0 && (left > 0 || signs[first-1].any); first-- {
+		if !signs[first-1].any {
+			left--
+		}
+	}
 	var patterns []string
-	for i := range signs {
+	for i := first; i < len(signs); i++ {
 		if !meets(end, signs[i:]) {
 			continue
 		}
