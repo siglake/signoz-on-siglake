@@ -198,8 +198,12 @@ func TestAnswersSayWhatIsUnread(t *testing.T) {
 		for _, name := range shown {
 			fields = append(fields, telemetrytypes.TelemetryFieldKey{Name: name})
 		}
+		var newest []qbtypes.OrderBy // as the explorer asks
+		for _, name := range []string{"timestamp", "id"} {
+			newest = append(newest, qbtypes.OrderBy{Key: qbtypes.OrderByKey{TelemetryFieldKey: telemetrytypes.TelemetryFieldKey{Name: name}}, Direction: qbtypes.OrderDirectionDesc})
+		}
 		statement, err := logs.NewStatementBuilder(settings, held, m, fl, 0).Build(ctx, valuer.UUID{}, uint64(now.Add(-time.Duration(hours)*time.Hour).UnixMilli()), uint64(now.UnixMilli()), qbtypes.RequestTypeRaw,
-			qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]{Signal: telemetrytypes.SignalLogs, Limit: 10, SelectFields: fields, Filter: &qbtypes.Filter{Expression: filter}}, nil)
+			qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]{Signal: telemetrytypes.SignalLogs, Limit: 10, SelectFields: fields, Order: newest, Filter: &qbtypes.Filter{Expression: filter}}, nil)
 		require.NoError(t, err)
 		return statement.Warnings
 	}

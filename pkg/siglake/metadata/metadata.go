@@ -43,7 +43,9 @@ type records struct {
 	fields  map[string]sqlgen.Column
 	context telemetrytypes.FieldContext
 	static  []map[string]telemetrytypes.TelemetryFieldKey
-	source  sqlgen.Source
+	// unlisted are columns that are in none of SigNoz's lists of fields.
+	unlisted []string
+	source   sqlgen.Source
 	// told are the values of a field, for as long as the names of fields are kept: a menu asks for them again at every
 	// letter that is typed into it.
 	told *store.Told[listed]
@@ -75,7 +77,8 @@ func New(settings factory.ProviderSettings, asks store.Store, fl flagger.Flagger
 				"severity_text":   {Kind: sqlgen.Text, SQL: "severity_text"},
 				"severity_number": {Kind: sqlgen.Whole, SQL: "severity_number"},
 			},
-			static: []map[string]telemetrytypes.TelemetryFieldKey{logstelemetryschema.IntrinsicFields},
+			static:   []map[string]telemetrytypes.TelemetryFieldKey{logstelemetryschema.IntrinsicFields},
+			unlisted: []string{"timestamp", "id"}, // which the explorer orders its lists by
 		},
 		traces: &records{
 			catalog: of("traces", "span_attributes", true),
@@ -273,7 +276,7 @@ func (r *records) isStatic(name string) bool {
 			return true
 		}
 	}
-	return false
+	return slices.Contains(r.unlisted, name)
 }
 
 // selects follows SigNoz's own conditions on its tables of keys: an exact name with regard to case, a part of a name
