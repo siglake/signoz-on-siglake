@@ -28,17 +28,8 @@ func Translate(tables Tables, statement string, since time.Time) (string, error)
 	return translate(tables, statement, since, time.Now())
 }
 
-// longest is how many bytes a statement may have, which is as many as ClickHouse takes unless it is told otherwise.
-const longest = 256 << 10
-
-// Fits refuses a statement that is too long to be looked at. It is for before any parser reads it, SigNoz's own as well: one
-// that is all of brackets takes a level of the program's stack for each, and with enough of them the program ends.
-func Fits(statement string) error {
-	if len(statement) > longest {
-		return sqlgen.Unsupportedf("ClickHouse SQL of %d bytes, which is more than %d,", len(statement), longest)
-	}
-	return nil
-}
+// Fits refuses a statement that is too long to be looked at, for before any parser reads it, SigNoz's own as well.
+func Fits(statement string) error { return sqlgen.Fits("ClickHouse SQL", statement) }
 
 func translate(tables Tables, statement string, since, now time.Time) (string, error) {
 	if err := Fits(statement); err != nil {

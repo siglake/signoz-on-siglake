@@ -423,12 +423,13 @@ with `AS` that a column has as well, where ClickHouse takes the one that is give
 written as the empty text that ClickHouse gives.
 
 There are bounds, and what is over one is refused with an error that names it: 262,144 bytes in a statement, as in
-ClickHouse by default, and 4 MiB in the SQL that is written for it; 100 conditions, and 100 things selected, grouped or
-ordered by; 1,000 signs in a pattern of `LIKE`; and 10,000 rows in an answer about series, unless the statement has a
-smaller `LIMIT`. Patterns on metric names may come to 250 conditions in Siglake, since a metric can be stored under a
-shorter name than SigNoz gives it. The bounds are also there because the pre-release build of Siglake named above ends
-when a condition is too long a chain: 400 conditions on a label, joined with `OR`, ended its reader, and 200 did not.
-The query builder's own filters have no such bound ("Known gaps").
+ClickHouse by default, and 4 MiB in the SQL that is written for it; the word `INTERVAL` 100 times, since SigNoz's parser
+reads twice what follows each, and 32 KiB made of it took that parser half a minute; 100 conditions, and 100 things
+selected, grouped or ordered by; 1,000 signs in a pattern of `LIKE`; and 10,000 rows in an answer about series, unless
+the statement has a smaller `LIMIT`. Patterns on metric names may come to 250 conditions in Siglake, since a metric can
+be stored under a shorter name than SigNoz gives it. The bounds are also there because the pre-release build of Siglake
+named above ends when a condition is too long a chain: 400 conditions on a label, joined with `OR`, ended its reader,
+and 200 did not. The query builder's own filters have no such bound ("Known gaps").
 
 Two more things to know. A query for exceptions that asks for no order has its rows in the order of time here, and in
 any order on stock, so an alert on the last value looks at the latest here. And a condition on the time keeps the

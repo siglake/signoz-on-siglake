@@ -190,16 +190,17 @@ func TestStatementsHaveABound(t *testing.T) {
 	refused(statement+" ORDER BY metric_name"+strings.Repeat(", metric_name", 100), "more than 100 things in ORDER BY")
 	refused("SELECT metric_name FROM "+hourly+" GROUP BY metric_name"+strings.Repeat(", metric_name", 100), "more than 100 things in GROUP BY")
 
-	asked(t, statement+strings.Repeat(" ", longest-len(statement)))
-	refused(statement+strings.Repeat(" ", longest-len(statement)+1), "ClickHouse SQL of 262145 bytes, which is more than 262144")
-	refused(statement+" AND "+strings.Repeat("(", 10*longest), "which is more than 262144")
+	asked(t, statement+strings.Repeat(" ", sqlgen.Longest-len(statement)))
+	refused(statement+strings.Repeat(" ", sqlgen.Longest-len(statement)+1), "ClickHouse SQL of 262145 bytes, which is more than 262144")
+	refused(statement+" AND "+strings.Repeat("(", 10*sqlgen.Longest), "which is more than 262144")
+	refused(statement+strings.Repeat(" OR interval", 101), "ClickHouse SQL with more than 100 times INTERVAL")
 	// The deepest that a statement can be is still read.
-	refused(statement+" AND "+strings.Repeat("(", longest-len(statement)-5), "is not understood")
+	refused(statement+" AND "+strings.Repeat("(", sqlgen.Longest-len(statement)-5), "is not understood")
 	of := " AND metric_name NOT LIKE 'x%_%_%_%_%_%_%_%'" // which is as many as the end of a name is long
 	asked(t, statement+strings.Repeat(of, 20))
 	asked(t, statement+strings.Repeat(of, 40)) // no name with an end is 'm', so that none of these is looked at
 	refused(strings.Replace(statement, "metric_name = 'm'", "type = 'x'", 1)+strings.Repeat(of, 40), "patterns of metric names that come to more than 250 conditions")
-	list := statement + " AND type IN ('x'" + strings.Repeat(", 'x'", (longest-len(statement)-20)/5) + ")"
+	list := statement + " AND type IN ('x'" + strings.Repeat(", 'x'", (sqlgen.Longest-len(statement)-20)/5) + ")"
 	asked(t, list)
 	refused("SELECT DISTINCT metric_name FROM "+hourly+" WHERE JSONExtractString(labels, '"+strings.Repeat("a", 200_000)+"') = 'x'", "come to more than 4194304 bytes")
 }
@@ -211,7 +212,7 @@ func TestPatternsTakeNoTime(t *testing.T) {
 		for _, not := range []string{"", "NOT "} {
 			asked(t, "SELECT DISTINCT metric_name FROM "+hourly+" WHERE metric_name "+not+"LIKE '"+signs+"'")
 			// As many as there can be of them, whether that is answered or not.
-			_, _ = translate(tables{}, "SELECT DISTINCT metric_name FROM "+hourly+" WHERE metric_name = 'm'"+strings.Repeat(" OR metric_name "+not+"LIKE '"+signs+"'", min(99, longest/len(signs)-2)), time.Time{}, now)
+			_, _ = translate(tables{}, "SELECT DISTINCT metric_name FROM "+hourly+" WHERE metric_name = 'm'"+strings.Repeat(" OR metric_name "+not+"LIKE '"+signs+"'", min(99, sqlgen.Longest/len(signs)-2)), time.Time{}, now)
 		}
 	}
 	assert.Less(t, time.Since(begun), 5*time.Second)

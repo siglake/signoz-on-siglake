@@ -75,6 +75,9 @@ type aggregates struct {
 }
 
 func (v *aggregates) read(expression string) error {
+	if err := Fits("an aggregation", expression); err != nil {
+		return err
+	}
 	item, arguments, err := querybuilder.ParseAggregation(expression)
 	if err != nil {
 		return err
