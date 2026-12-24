@@ -48,6 +48,13 @@ func (q *querier) variableValuesInSiglake(ctx context.Context, asks siglakestore
 	})
 }
 
+// readerSaid is true of an error in which Siglake's reader says why it did not answer: that the question is too long a chain,
+// or needs more memory than there is. Whoever asked can do something about that, which a fault within is not.
+func readerSaid(store telemetrystore.TelemetryStore, err error) bool {
+	_, inSiglake := siglakestore.Of(store)
+	return inSiglake && !errors.Ast(err, errors.TypeInternal)
+}
+
 // sizeOf is about how many bytes the values take.
 func sizeOf(answer *qbtypes.VariableValuesResponse) int {
 	size := 0

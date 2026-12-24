@@ -491,7 +491,7 @@ func (q *builderQuery[T]) executeSkippingRaw(ctx context.Context, query string, 
 				WithAdditional("Try refining your search by adding relevant resource attributes filtering")
 		}
 
-		if !errors.Is(err, context.Canceled) {
+		if !errors.Is(err, context.Canceled) && !readerSaid(q.telemetryStore, err) {
 			return nil, 0, errors.Newf(
 				errors.TypeInternal,
 				errors.CodeInternal,

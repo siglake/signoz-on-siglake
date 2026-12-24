@@ -19,6 +19,7 @@ import (
 	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/flagger/flaggertest"
 	"github.com/SigNoz/signoz/pkg/instrumentation/instrumentationtest"
+	"github.com/SigNoz/signoz/pkg/siglake/client"
 	"github.com/SigNoz/signoz/pkg/siglake/logs"
 	"github.com/SigNoz/signoz/pkg/siglake/metadata"
 	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
@@ -34,6 +35,7 @@ type oneValue struct {
 	keeping siglakestore.Keeping
 	shared  map[string]any
 	asked   []string
+	fails   error
 }
 
 func (s *oneValue) Table(name string) string      { return "w." + name }
@@ -52,6 +54,9 @@ type oneConn struct {
 }
 
 func (c oneConn) Query(_ context.Context, sql string, _ ...any) (driver.Rows, error) {
+	if c.s.fails != nil {
+		return nil, c.s.fails
+	}
 	text, _, ok := sqlgen.Open(sql)
 	if !ok {
 		return nil, errors.NewInternalf(errors.CodeInternal, "not this program's: %s", sql)
@@ -74,6 +79,20 @@ func (r *oneRow) Scan(to ...any) error             { *(to[0].(*string)) = "a"; r
 type textColumn struct{ driver.ColumnType }
 
 func (textColumn) ScanType() reflect.Type { return reflect.TypeFor[string]() }
+
+// Why Siglake's reader does not answer is said to who asked. A fault is not, as in SigNoz.
+func TestWhyTheReaderDoesNotAnswer(t *testing.T) {
+	why := errors.NewInvalidInputf(client.CodeQuestion, "Siglake did not take the question: the question is too long a chain")
+	for given, want := range map[error]error{why: why, errors.NewInternalf(client.CodeFailed, "a fault"): nil} {
+		q := &builderQuery[qbtypes.LogAggregation]{telemetryStore: &oneValue{fails: given}}
+		_, err := q.executeWithContext(t.Context(), "select 1", nil)
+		if want == nil {
+			assert.ErrorContains(t, err, "Something went wrong on our end")
+			continue
+		}
+		assert.Equal(t, want, err)
+	}
+}
 
 // How far back a dashboard's variable looks for the labels of series.
 func TestVariableValuesLookBack(t *testing.T) {
