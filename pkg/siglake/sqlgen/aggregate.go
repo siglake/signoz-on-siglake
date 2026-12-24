@@ -3,6 +3,7 @@ package sqlgen
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	chparser "github.com/AfterShip/clickhouse-sql-parser/parser"
@@ -87,8 +88,18 @@ func (v *aggregates) read(expression string) error {
 		return err
 	}
 	v.expression = chparser.Format(item)
+	if len(v.made) == 0 || !arithmetic.MatchString(madeNames.ReplaceAllString(v.expression, "")) {
+		return Unsupportedf("%q as an aggregation, which has to be of functions such as count(), numbers and arithmetic alone", expression)
+	}
 	return nil
 }
+
+// What is in an expression beside its aggregations is given to Siglake as it is written. It may be arithmetic and no word: a
+// SELECT in brackets would read other tables, those of other workspaces too.
+var (
+	madeNames  = regexp.MustCompile(`siglake_aggregation_\d+\(\)`)
+	arithmetic = regexp.MustCompile(`^(?:[\s()+*/%-]|\d[\d.]*(?:[eE][+-]?\d+)?|\.\d+)*$`)
+)
 
 // written is the expression with the aggregations put back. Alone an aggregation keeps its type. In arithmetic each is
 // a decimal, as every quotient is to ClickHouse, where DataFusion divides two whole numbers without a rest.

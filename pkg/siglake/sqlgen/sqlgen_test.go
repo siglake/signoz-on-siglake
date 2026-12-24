@@ -133,3 +133,31 @@ func TestWordsOfAPattern(t *testing.T) {
 	}
 	assert.Equal(t, "word_terms(b, '"+strings.TrimSpace(strings.Repeat("longer ", mostWords))+"')", WordsOf("b", strings.Repeat("a longer ", 40)))
 }
+
+// Beside its aggregations an expression has nothing that Siglake would read as more than arithmetic.
+func TestAggregationsAndArithmetic(t *testing.T) {
+	made := func(expression string) (string, error) {
+		sql, err := AggregateColumns(expression, func(name string) Selected { return Selected{SQL: name + "_column"} })
+		if err != nil {
+			return "", err
+		}
+		return sql(60), nil
+	}
+	for expression, want := range map[string]string{
+		"count()":                      "count(*)",
+		"-(count() + 1.5e3) * 100 % 7": "-(cast(count(*) as double) + 1.5e3) * 100 % 7",
+		"sum(x) / count()":             "cast(coalesce(sum(x_column), 0.0) as double) / cast(count(*) as double)",
+	} {
+		got, err := made(expression)
+		require.NoError(t, err, expression)
+		assert.Equal(t, want, got)
+	}
+	for _, expression := range []string{
+		"attribute.quantity", "count() + quantity", "1", "*", "'a'", "NULL", "count() + 'a'", "count()::int", "current_date", "[count()]", "{a:String}",
+		"count() + (SELECT count() FROM other.logs)", "(SELECT max(body) FROM other.logs)", "count() IN (SELECT 1)", "count() + other.logs.body",
+		"count() OVER (PARTITION BY x)", "CASE WHEN count() > 1 THEN 1 END",
+	} {
+		_, err := made(expression)
+		assert.ErrorContains(t, err, "which has to be of functions such as count(), numbers and arithmetic alone", expression)
+	}
+}

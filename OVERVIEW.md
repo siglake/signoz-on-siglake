@@ -360,6 +360,7 @@ and the fork finds none. Why it passed among the others was not looked into.
 | A service's operations follow the spans' own time | operations of spans sent late are listed under when they began | Siglake has no time of arrival | Siglake, on its list; then the fork |
 | One metric stored under two names | 500, behind an experimental switch that is off by default | a fault in Siglake's reader, in its released version too | Siglake, on its list |
 | SigNoz's experimental JSON columns (`use_json_body`, span attributes as JSON) | answers as if they were off | not built | the fork, if SigNoz turns them on by default |
+| Words beside the functions of an aggregation (`CASE`, a comparison, a `SELECT` in brackets) | refused. `sum(a) / count() * 100` is answered | such text would go to Siglake as it is written, and could read the tables of other workspaces | not planned |
 | The values of every field at once (`/api/v1/fields/values` without a name) | refused | not built | the fork, small |
 | A name that no record has is not looked for inside JSON bodies | the answer carries a warning | as for conditions on a JSON body | with it |
 | Telemetry that is in ClickHouse already | stays there | there is no tool that moves it | not planned |
