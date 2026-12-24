@@ -18,8 +18,13 @@ services:
     command:
       - |
         at=/var/lib/clickhouse/user_scripts; mkdir -p $$at; cd $$at; [[ -x histogramQuantile ]] && exit
-        case $$(uname -m) in aarch64) arch=arm64 ;; *) arch=amd64 ;; esac
-        wget -qO- https://github.com/SigNoz/signoz/releases/download/histogram-quantile%2Fv0.0.1/histogram-quantile_linux_$$arch.tar.gz | tar -xz
+        case $$(uname -m) in
+          aarch64) arch=arm64 sum=e5605ebffa82a450ebbcdf6cf19dad546e1e40d52dbf3e03cfd2d2d5b7394211 ;;
+          *) arch=amd64 sum=33997073eb6d82b7be4f27f9fc8ec9e28a395e0f20674d5d54bb2fa28a75488d ;;
+        esac
+        wget -qO histogram-quantile.tar.gz https://github.com/SigNoz/signoz/releases/download/histogram-quantile%2Fv0.0.1/histogram-quantile_linux_$$arch.tar.gz
+        echo "$$sum  histogram-quantile.tar.gz" | sha256sum -c -
+        tar -xzf histogram-quantile.tar.gz; rm histogram-quantile.tar.gz
         mv histogram-quantile histogramQuantile; chmod +x histogramQuantile
     volumes: ["clickhouse:/var/lib/clickhouse"]
 

@@ -9,7 +9,7 @@ In short, from the runs told below:
 
 - SigNoz's own integration tests ask for telemetry 4,070 times. The fork gives stock SigNoz's answer to 3,801 of these
   calls, refuses 237 with an error that says why, and answers 32 differently. The tests that the fork adds, for pages
-  that SigNoz's do not ask for and for old and late records, make 782 more: 725 are answered as on stock, 39 refused, 18
+  that SigNoz's do not ask for and for old and late records, make 804 more: 742 are answered as on stock, 46 refused, 16
   answered differently.
 - On one machine, with one collector for each, it took made telemetry in 7 to 16 times as fast as stock SigNoz and stored
   it in 61% of the bytes.
@@ -53,7 +53,7 @@ in SigNoz.
   the reason. It does not answer such a question with nothing or with something near it. A question that fails in
   Siglake gives an error too. Four cases are known in which something can be missing without an error. See "Known gaps".
 - **Of SigNoz's files 29 are changed**, by 248 lines added and 27 removed, besides a paragraph at the top of
-  `README.md`. The rest is new: about 17,500 lines under `pkg/`, 2,200 of them tests, and 4,200 of tests, comparison and
+  `README.md`. The rest is new: about 17,500 lines under `pkg/`, 2,200 of them tests, and 4,300 of tests, comparison and
   timing under `tests/`. Nothing under `ee/`, `cmd/enterprise/` or `frontend/` is changed. The fork builds SigNoz's
   community edition, which keeps its own settings in SQLite.
 - **The licence files are SigNoz's, unchanged.** All that this fork adds is outside `ee/` and `cmd/enterprise/`, and so
@@ -232,18 +232,18 @@ together field by field. What may differ without counting as a difference has a 
 ids, the order of rows that tie, the last bits of a sum, a percentile within 1.1% where ClickHouse's own is of a sample.
 `tests/siglake/README.md` says how to run it.
 
-Every suite was run on the code as it was before ClickHouse SQL was given its bounds and older records were read behind
-who asks, against the pre-release build of Siglake 1.0.2, and the counts are of one run. In it the fork reads names in
-all records, however old (`keys_lookback` 0), and anew for every question, since each test has records of its own. The
-suite `siglakenames` is the exception: its server keeps names, as the fork does unless told otherwise.
+Every suite was run on the last code that this page describes, against the pre-release build of Siglake 1.0.2, and the
+counts are of one run. In it the fork reads names in all records, however old (`keys_lookback` 0), and anew for every
+question, since each test has records of its own. The suite `siglakenames` is the exception: its server keeps names, as
+the fork does unless told otherwise.
 
 | calls | of SigNoz's own tests | of the tests that the fork adds | together |
 |---|--:|--:|--:|
-| that ask for telemetry, compared | 4,070 | 782 | 4,852 |
-| equal | 3,801 | 725 | 4,526 |
-| of the equal ones, empty on both | 247 | 97 | 344 |
-| refused by the fork, with the typed error | 237 | 39 | 276 |
-| different | 32 | 18 | 50 |
+| that ask for telemetry, compared | 4,070 | 804 | 4,874 |
+| equal | 3,801 | 742 | 4,543 |
+| of the equal ones, empty on both | 247 | 98 | 345 |
+| refused by the fork, with the typed error | 237 | 46 | 283 |
+| different | 32 | 16 | 48 |
 
 59 more calls are of tests that write rows which no OTLP sender could have caused, and are left out. To see what the
 comparison itself gets wrong, stock was compared with a second stock in the same way, on v0.156.0: 3,747 of 3,748
@@ -252,12 +252,12 @@ answers were equal.
 **With records that are two days old.** What the fork forgets when it looks for names in the last 24 hours only, which
 is what it does unless told otherwise, could not show in these runs. So the suites were run once more with every record
 made two days old and that setting, all but the alert rules, which look at the present, and `siglakenames`, which makes
-old records itself. Of 4,704 calls 4,291 were equal, 276 refused and 137 different. Of the different ones 88 are menus
+old records itself. Of 4,713 calls 4,290 were equal, 283 refused and 140 different. Of the different ones 88 are menus
 and lists that the tests ask for without a time, and which then lack what is two days old ("Known gaps"). In 4 more
-menus the fork has the values that SigNoz's own test asks for, and stock has not. 2 answers have the same rows and a
-warning too many, that a name is not known: SigNoz had most of the range in its cache, and in what it still asked for no
-record has the name. 1 is a series that has fallen silent, in the menu of a variable. The other 42 are of the kinds told
-below. Before old names were looked for, 60 of 93 calls of three of these suites differed.
+menus the fork has the values that SigNoz's own test asks for, and stock has not. 3 are series that have fallen silent,
+in the menus of variables. The other 45 are of the kinds told below. An earlier run had 2 answers more with the same
+rows and a warning too many, that a name is not known: SigNoz had most of the range in its cache, and in what it still
+asked for no record has the name. Before old names were looked for, 60 of 93 calls of three of these suites differed.
 
 **Refused**, in both kinds of tests together:
 
@@ -265,7 +265,7 @@ below. Before old names were looked for, 60 of 93 calls of three of these suites
 |--:|---|
 | 130 | how long rows are kept, shown and set (127), and the disks they are on (3) |
 | 90 | a condition on a path into a log body that is JSON |
-| 31 | SQL written for ClickHouse that is not translated: 20 calls of SigNoz's tests, 12 of them heatmaps, and 11 of the fork's own, which ask for the refusal |
+| 38 | SQL written for ClickHouse that is not translated: 20 calls of SigNoz's tests, 12 of them heatmaps, and 18 of the fork's own, which ask for the refusal |
 | 16 | columns and indexes for single attributes: made, removed and listed |
 | 4 | the values of every field at once |
 | 3 | the cost meter |
@@ -277,22 +277,21 @@ below. Before old names were looked for, 60 of 93 calls of three of these suites
 |--:|---|
 | 12 | PromQL sums and averages of values that cancel or are huge. The fork uses Prometheus's own engine, stock a translation to SQL |
 | 7 | the list of JSON paths that have been given a column: empty on the fork, which has none |
-| 6 | how long an alert stayed on average, by 15 seconds: in these tests a rule is looked at every 15 seconds, by each server at moments of its own |
 | 5 | the sum or rate of a span's point in time: stock says 500, the fork 400 |
 | 4 | funnels that nobody completes: stock says 500, since its rate is not a number; the fork answers with nothing in that place |
 | 4 | funnels without steps: 500 on both, in other words |
+| 3 | how long an alert stayed on average, by 15 seconds: in these tests a rule is looked at every 15 seconds, by each server at moments of its own |
 | 3 | an experimental switch that keeps span attributes as JSON, which the fork does not follow |
 | 3 | one metric stored under two names, behind an experimental switch: a fault in Siglake's reader, 500 |
 | 2 | whether a counter only rises, where its records disagree: the fork says what the newest does, as SigNoz's own test asks. Stock does so in some runs |
+| 2 | the page of usage. Stock's is empty, since the table that it reads is not filled, where the fork counts spans by whole hours |
 | 1 | a label with a backslash in it: the fork gives what SigNoz's own test asks for |
-| 1 | the value in one alert on AI traces, 465 on stock and 420 here. Stock's statement does not order its points, and in repeated runs its value changed |
+| 1 | the value in one alert on AI traces, 495 on stock and 435 here. Stock's statement does not order its points, and in repeated runs its value changed |
 | 1 | a message that names the user it refuses by the server's own id |
-| 1 | the order of two rows of a query in ClickHouse SQL that asks for none |
 
-Two more differences are known, which earlier runs showed and this one did not. Stock's page of usage is empty, since
-the table that it reads is not filled, where the fork counts spans by whole hours. The tests ask about 45 minutes, and
-in this run no hour began within them. And the minute at which an alert's series of triggers begins can be the next one,
-since the two servers look at a rule at moments of their own.
+Two more differences are known, which earlier runs showed and this one did not: the order of rows of a query in
+ClickHouse SQL that asks for none, and the minute at which an alert's series of triggers begins, which can be the next
+one, since the two servers look at a rule at moments of their own.
 
 **On the released Siglake 1.0.1**, which can be had today, every suite was run once with the code of the fork as it was
 before it read ClickHouse SQL and looked for the names of older and late records. The same code was run on both. The
@@ -307,9 +306,9 @@ counts are of both kinds of tests:
 
 The same 268 calls are refused. 41 of the different ones are the same in both, the fault with one metric under two names
 among them. The other five and one depend on the run and not on the release: how long alerts stayed, when one began, the
-value in another, and what stock says of a counter whose records disagree. With the code that every suite was run on,
-three were run on 1.0.1: the fork's own two, without the alerts, and SigNoz's for AI traces. Of 772 calls 720 were
-equal, 39 refused and 13 different, and the same 13 differ on the pre-release build. No speed on this page is of 1.0.1.
+value in another, and what stock says of a counter whose records disagree. With the last code three suites were run on
+1.0.1: the fork's own two, without the alerts, and SigNoz's for AI traces. Of 787 calls 730 were equal, 46 refused and
+11 different, and the same 11 differ on the pre-release build. No speed on this page is of 1.0.1.
 
 The suite of one experimental switch of SigNoz's (`use_json_body`, off by default) is not in these figures. The fork does
 not follow the switch, and 25 of that suite's calls differ.
@@ -322,15 +321,16 @@ licence.
 
 | | tests |
 |---|--:|
-| pass on both | 723 |
+| pass on both | 724 |
 | fail on both, and so say nothing about the fork | 47 |
 | skipped on both | 15 |
-| **pass on stock, fail on the fork** | **4** |
+| **pass on stock, fail on the fork** | **3** |
 
-Three of the four ask for what is refused: two pages of the cost meter, and a dashboard variable in ClickHouse SQL of a
-kind that is not translated. The fourth is the page of one service. Stock lists a service's operations by when their
-spans were written, the fork by the spans' own time. The test sends spans half an hour old and asks for the last thirty
-minutes, and the fork finds none.
+The three ask for what is refused: two pages of the cost meter, and a dashboard variable in ClickHouse SQL of a kind
+that is not translated. A fourth is not to be relied on, the page of one service: it passed in this run, failed in the
+one before, and fails each time when it is run alone. Stock lists a service's operations by when their spans were
+written, the fork by the spans' own time. The test sends spans half an hour old and asks for the last thirty minutes,
+and the fork finds none. Why it passed among the others was not looked into.
 
 ## Known gaps
 

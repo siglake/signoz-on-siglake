@@ -7,7 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 what=${1:?stock or fork}; share=${SHARE:-1}
 case $what in stock) to=http://127.0.0.1:5318 project=signoz-stock ;; fork) to=http://127.0.0.1:4318 project=signoz-on-siglake ;; *) exit 2 ;; esac
-go build -o /tmp/siglake-loadgen ./tests/siglake/loadgen
+made=$(mktemp -d); trap 'rm -rf "${made:?}"' EXIT
+go build -o "$made/loadgen" ./tests/siglake/loadgen
 count() { # <kind>
   if [[ $what == stock ]]; then
     local table=signoz_logs.logs_v2; [[ $1 == traces ]] && table=signoz_traces.signoz_index_v3; [[ $1 == metrics ]] && table=signoz_metrics.samples_v4
@@ -23,7 +24,7 @@ for kind in ${2:-logs traces metrics}; do
     metrics) series=$((1000000 / share)); rows=$((series * 120)); more=(-series $series -span 2h -start 2026-12-22T10:00:00Z) ;;
   esac
   began=$(date +%s%N); there=$(count $kind)
-  /tmp/siglake-loadgen -to $to -workers 12 -kind $kind "${more[@]}"
+  "$made/loadgen" -to $to -workers 12 -kind $kind "${more[@]}"
   until (( $(count $kind) >= there + rows )); do sleep 0.5; done
   took=$(( ($(date +%s%N) - began) / 1000000 ))
   echo "$kind: $rows rows, the last one counted after $((took / 1000)) s, $((rows * 1000 / took)) rows/s"

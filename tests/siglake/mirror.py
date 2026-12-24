@@ -209,6 +209,7 @@ class Mirror:
                 again += 1
                 stock, other = request(session, method, url, **kwargs), ask_other()
             mirror.note(asks, method, path, kwargs, stock, other, took, other_took, again)
+            stock.beside = other.beside = other if mirror.arm_name == "siglake" else None  # for a test of the fork's own words
             return other if mirror.answer == "other" and asks and other.status_code else stock
 
         return both

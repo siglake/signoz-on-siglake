@@ -120,23 +120,27 @@ def test_a_job_that_took_long(ask, insert_traces) -> None:
 
 
 def test_what_a_sender_held_back(ask, insert_metrics) -> None:
-    """Points that come half an hour after their own time, since their sender could not send. The last day is read again after
-    sixty times as long as names are kept, behind who asks."""
+    """Points that come half an hour after their own time, since their sender could not send. The last day is read again behind
+    who asks, after sixty times as long as names are kept, and after ten times when a name is asked for that is not there."""
     now = datetime.now(tz=UTC).replace(second=0, microsecond=0)
     asks = Asks(ask, now - timedelta(minutes=45), now + timedelta(minutes=2))
     point = {"value": 1.0, "type_": "Gauge", "is_monotonic": False, "temporality": "Unspecified", "resource_attributes": {"service.name": "web"}}
     insert_metrics([Metrics("held.first", {}, timestamp=now - timedelta(minutes=1), **point)])
     assert asks.metrics("held.") == {"held.first"}
-    insert_metrics([Metrics("held.back", {}, timestamp=now - timedelta(minutes=30), **point)])
-    time.sleep(60 * KEPT_FOR + 1)
+    level = {"aggregations": [{"metricName": "held.first", "timeAggregation": "avg", "spaceAggregation": "sum"}], "stepInterval": 60}
+    assert not asks.rows("metrics", "held.none = 'x'", "time_series", **level)
+    insert_metrics([Metrics("held.back", {}, timestamp=now - timedelta(minutes=30), **point), Metrics("held.first", {"held.place": "cellar"}, timestamp=now - timedelta(minutes=30), **point)])
+    time.sleep(10 * KEPT_FOR + 1)
     assert not asks.metrics("nothing has this name")
+    assert not asks.rows("metrics", "held.none = 'x'", "time_series", **level)
     time.sleep(3)
     assert asks.metrics("held.") == {"held.first", "held.back"}
+    assert len(asks.rows("metrics", "held.place = 'cellar'", "time_series", groupBy=[{"name": "held.place"}], **level)) == 1
 
 
 def test_the_search_box_of_an_explorer(ask, insert_logs, insert_traces) -> None:
     """It asks which names there are and gives no time. The page around it has asked for the newest records of the time that it
-    shows, without a filter, and from then on the names of that time are among those that are kept."""
+    shows, without a filter, which has the names of that time read behind it: from then on they are among those that are kept."""
     now = datetime.now(tz=UTC).replace(microsecond=0)
     # Longer ago than in the tests before: one server serves them all, and does not read a time again that it has read.
     old = now - timedelta(hours=80)
@@ -145,6 +149,7 @@ def test_the_search_box_of_an_explorer(ask, insert_logs, insert_traces) -> None:
     then = Asks(ask, old - timedelta(minutes=5), old + timedelta(minutes=5))
     for signal, order in (("logs", ("timestamp", "id")), ("traces", ("timestamp",))):
         assert len(then.rows(signal, order=[{"key": {"name": name}, "direction": "desc"} for name in order])) == 1
+        time.sleep(3)
         said = then.data("GET", "/api/v1/fields/keys", params={"signal": signal, "searchText": "box."})
         assert set(said["keys"]) == {"box.before", "box.now"}
 
