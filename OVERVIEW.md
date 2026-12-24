@@ -7,16 +7,16 @@ affiliated with SigNoz or endorsed by it.
 
 In short, from the runs told below:
 
-- SigNoz's own integration tests ask for telemetry 4,070 times. The fork gives stock SigNoz's answer to 3,801 of these
-  calls, refuses 237 with an error that says why, and answers 32 differently. The tests that the fork adds, for pages
-  that SigNoz's do not ask for and for old and late records, make 804 more: 742 are answered as on stock, 46 refused, 16
+- SigNoz's own integration tests ask for telemetry 4,066 times. The fork gives stock SigNoz's answer to 3,796 of these
+  calls, refuses 238 with an error that says why, and answers 32 differently. The tests that the fork adds, for pages
+  that SigNoz's do not ask for and for old and late records, make 804 more: 743 are answered as on stock, 46 refused, 15
   answered differently.
-- On one machine, with one collector for each, it took made telemetry in 7 to 16 times as fast as stock SigNoz and stored
-  it in 61% of the bytes.
-- Asked one question at a time it was the faster one in 21 of 33 questions, and at the median took 0.81 of stock's time.
-  Asked eight at a time it was the faster one in 15 of 33, and at the median took 1.02 of stock's time.
-- It is slower on metrics (up to 3.1 times stock's time), on the service map (3.0 times) and on the list of exceptions
-  (4.8 times). With eight questions at a time the service map takes 14 times stock's time and the exceptions 17 times.
+- On one machine, with one collector for each, it took made telemetry in 7 to 16 times as fast as stock SigNoz and
+  stored it in 61% of the bytes.
+- Asked one question at a time it was the faster one in 21 of 33 questions, and at the median took 0.86 of stock's time.
+  Asked eight at a time it was the faster one in 16 of 33, and at the median took 1.00 of stock's time.
+- It is slower on metrics (up to 3.2 times stock's time), on the service map (2.9 times) and on the list of exceptions
+  (4.8 times). With eight questions at a time the service map takes 14 times stock's time and the exceptions 18 times.
 - A new record shows after about 3 seconds, on stock after 1.
 - Four cases are known in which something can be missing from an answer without an error: names that are only in records
   which came long after their own time, for up to an hour; what only older records have, in the menus that SigNoz's
@@ -52,8 +52,8 @@ in SigNoz.
 - **What cannot be answered is refused.** The API says 501 with the code `siglake_unsupported` and a sentence that gives
   the reason. It does not answer such a question with nothing or with something near it. A question that fails in
   Siglake gives an error too. Four cases are known in which something can be missing without an error. See "Known gaps".
-- **Of SigNoz's files 30 are changed**, by 254 lines added and 27 removed, besides a paragraph at the top of
-  `README.md`. The rest is new: about 17,700 lines under `pkg/`, 2,400 of them tests, and 4,300 of tests, comparison and
+- **Of SigNoz's files 30 are changed**, by 272 lines added and 28 removed, besides a paragraph at the top of
+  `README.md`. The rest is new: about 18,300 lines under `pkg/`, 2,800 of them tests, and 4,300 of tests, comparison and
   timing under `tests/`. Nothing under `ee/`, `cmd/enterprise/` or `frontend/` is changed. The fork builds SigNoz's
   community edition, which keeps its own settings in SQLite.
 - **The licence files are SigNoz's, unchanged.** All that this fork adds is outside `ee/` and `cmd/enterprise/`, and so
@@ -65,8 +65,8 @@ in SigNoz.
 
 These are the measurements of this fork's own authors. Nobody of SigNoz or ClickHouse has reviewed them.
 
-- **The two:** SigNoz v0.157.0, its released community image, on ClickHouse 25.12.5; and this fork on a pre-release build
-  of Siglake 1.0.2 (its `main` at commit `d6cdb029`). Both were fed by SigNoz's collector v0.144.17, one collector each.
+- **The two:** SigNoz v0.157.0, its released community image, on ClickHouse 25.12.5; and this fork on Siglake
+  1.0.2-rc.4, a published pre-release of 1.0.2. Both were fed by SigNoz's collector v0.144.17, one collector each.
 - **The machine:** one AWS m9gd.4xlarge (16 cores, arm64, 64 GiB of memory, a local NVMe disk). One stack was up at a
   time, bounded neither in CPU nor in memory. The program that sent or asked ran on the same machine and shared its cores.
 - **The telemetry** is made, by `tests/siglake/loadgen`: 100 million log records and 48 million spans over 24 hours, 120
@@ -79,9 +79,9 @@ These are the measurements of this fork's own authors. Nobody of SigNoz or Click
 - **The fork's settings.** Siglake wrote and committed once a second (its defaults are five seconds and five). Its tables
   of logs and spans had a record's own attributes in the index, a choice made with the table and not Siglake's default.
 - Both had finished merging their tables before they were asked anything.
-- **Most figures are of one run.** The 33 questions were timed twice on stock and three times on the fork, and the last
-  of each is shown. From one pass to another the middle question moved by 2% or less. All were taken before the fork
-  read ClickHouse SQL and looked for the names of older and late records ("Known gaps").
+- **Most figures are of one run.** The 33 questions were timed twice on each, and the last of each is shown. From one
+  pass to the other the middle question moved by 2% or less. Where nothing else is said the fork's figures are of the
+  code that this page describes; stock's were taken a day earlier, on the same machine and of the same telemetry.
 
 ### Taking telemetry in
 
@@ -90,15 +90,16 @@ compression.
 
 | | stock, local disk | fork, local disk | fork, tables in S3 |
 |---|--:|--:|--:|
-| logs | 123,998 rows/s, 48 MiB/s | 929,416 rows/s, 358 MiB/s | 928,404 rows/s, 358 MiB/s |
-| spans | 144,295 rows/s, 30 MiB/s | 1,941,643 rows/s, 403 MiB/s | 1,878,377 rows/s, 390 MiB/s |
-| metric points | 192,277 rows/s, 23 MiB/s | 3,057,387 rows/s, 373 MiB/s | 3,082,986 rows/s, 376 MiB/s |
-| CPU of the collector, all three | 11,234 s | 811 s | 812 s |
-| CPU of the store, all three | 11,507 s | 696 s | 718 s |
+| logs | 123,998 rows/s, 48 MiB/s | 930,570 rows/s, 359 MiB/s | 922,789 rows/s, 356 MiB/s |
+| spans | 144,295 rows/s, 30 MiB/s | 1,998,001 rows/s, 415 MiB/s | 1,849,107 rows/s, 384 MiB/s |
+| metric points | 192,277 rows/s, 23 MiB/s | 3,082,367 rows/s, 376 MiB/s | 3,082,263 rows/s, 376 MiB/s |
+| CPU of the collector, all three | 11,234 s | 813 s | 813 s |
+| CPU of the store, all three | 11,507 s | 715 s | 722 s |
 
-An earlier load of the fork came to 959,016, 2,036,035 and 3,141,776 rows/s (370, 423 and 383 MiB/s). Merging that went on
-after the last row is in neither's CPU time. What bounded stock's logs was its collector's ClickHouse exporter. A second
-collector beside the first was not tried.
+Two loads on an earlier build of Siglake came to 959,016 and 929,416 logs a second (370 and 358 MiB/s), 2,036,035 and
+1,941,643 spans (423 and 403) and 3,141,776 and 3,057,387 points (383 and 373). Merging that went on after the last row
+is in neither's CPU time. What bounded stock's logs was its collector's ClickHouse exporter. A second collector beside
+the first was not tried.
 
 ### Stored
 
@@ -106,67 +107,67 @@ After merging, indexes included.
 
 | | stock | fork |
 |---|--:|--:|
-| logs | 9,786 MiB | 9,730 MiB |
-| spans | 4,151 MiB | 2,031 MiB |
-| metric points | 2,872 MiB | 279 MiB |
+| logs | 9,786 MiB | 9,718 MiB |
+| spans | 4,151 MiB | 2,036 MiB |
+| metric points | 2,872 MiB | 277 MiB |
 | tables of the attributes' names and values | 2,931 MiB | none: they are read from the tables above |
-| all | 19,740 MiB | 12,040 MiB |
+| all | 19,740 MiB | 12,031 MiB |
 
-The fork's logs hold 3,025 MiB of index. While files that merging has replaced are still kept, for about half an hour, the
-fork's tables take about twice their size.
+The fork's logs hold 3,011 MiB of index. While files that merging has replaced are still kept, for about half an hour,
+the fork's tables take about twice their size.
 
 ### Asking
 
 33 questions that SigNoz's pages ask, through its HTTP API, over the telemetry above. Milliseconds, the median. **Warm**
 means that nothing was restarted or emptied before: each question was asked 20 times one after another, and then 80
 times with eight at a time ("8" in the table), each time about another service, user, trace or stretch of time, the same
-ones on both. In these runs both gave answers of the same size to every question. In the columns "S3" the fork's tables
-were in Amazon S3 in the machine's region; stock was not run with its tables there.
+ones on both. In these runs both gave as many rows, points and names to every question. In the columns "S3" the fork's
+tables were in Amazon S3 in the machine's region; stock was not run with its tables there.
 
 | question | stock | fork | fork / stock | stock, 8 | fork, 8 | fork / stock, 8 | fork on S3 | fork on S3, 8 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| logs: newest 100, a day | 99 | 80 | 0.81 | 426 | 139 | 0.33 | 215 | 212 |
-| logs: newest 100 of one service, a day | 46 | 30 | 0.65 | 70 | 52 | 0.74 | 121 | 105 |
-| logs: newest 100 errors of one service, 1 h | 65 | 36 | 0.55 | 73 | 101 | 1.38 | 406 | 100 |
-| logs: newest 100 with a frequent text, a day | 102 | 85 | 0.83 | 334 | 107 | 0.32 | 162 | 152 |
-| logs: a text that few have, a day | 341 | 632 | 1.85 | 424 | 3,316 | 7.81 | 1,449 | 3,318 |
-| logs: a text that none has, a day | 200 | 13 | 0.07 | 107 | 28 | 0.26 | 13 | 26 |
-| logs: one user's (own attribute), a day | 259 | 270 | 1.04 | 341 | 1,608 | 4.71 | 730 | 1,643 |
-| logs: of one trace, a day | 31 | 17 | 0.54 | 31 | 46 | 1.46 | 313 | 91 |
-| logs: counted by severity, 5 min steps, a day | 253 | 262 | 1.03 | 1,854 | 2,033 | 1.10 | 317 | 2,050 |
-| logs: counted by severity, 1 min steps, 1 h | 32 | 20 | 0.63 | 114 | 114 | 1.00 | 87 | 115 |
-| logs: ten services with most errors, a day | 798 | 22 | 0.03 | 6,130 | 112 | 0.02 | 22 | 114 |
-| logs: p95 of an attribute by route, 6 h | 449 | 1,149 | 2.56 | 3,208 | 7,497 | 2.34 | 1,113 | 6,034 |
-| menu: log attributes' names | 8.7 | 0.6 | 0.07 | 11 | 15 | 1.39 | 0.6 | 9.7 |
-| menu: services' names | 7.5 | 0.5 | 0.07 | 20 | 10 | 0.52 | 0.5 | 9.3 |
-| menu: routes, among one service's logs | 129 | 164 | 1.27 | 121 | 1,254 | 10.36 | 235 | 1,329 |
-| traces: newest 100 spans, a day | 75 | 58 | 0.78 | 147 | 61 | 0.41 | 141 | 128 |
-| traces: newest 100 slow spans of one service, a day | 63 | 60 | 0.96 | 76 | 77 | 1.02 | 111 | 110 |
-| traces: one user's spans (own attribute), a day | 283 | 128 | 0.45 | 500 | 208 | 0.42 | 549 | 307 |
-| traces: 20 traces of one service, 1 h | 78 | 44 | 0.56 | 159 | 210 | 1.32 | 447 | 222 |
-| traces: p99 by service, 5 min steps, 6 h | 109 | 74 | 0.68 | 339 | 315 | 0.93 | 185 | 337 |
-| traces: errors by service and operation, a day | 102 | 19 | 0.18 | 572 | 66 | 0.12 | 57 | 82 |
-| trace: the waterfall | 63 | 32 | 0.51 | 54 | 36 | 0.66 | 175 | 89 |
-| trace: the flame graph | 50 | 15 | 0.30 | 49 | 17 | 0.34 | 147 | 70 |
-| services: the list, 1 h | 70 | 60 | 0.85 | 175 | 149 | 0.85 | 152 | 155 |
-| services: the list, a day | 355 | 334 | 0.94 | 2,499 | 2,263 | 0.91 | 376 | 2,458 |
-| services: one's top operations, 1 h | 45 | 12 | 0.28 | 50 | 78 | 1.54 | 56 | 73 |
-| services: the map, 1 h | 35 | 105 | 3.01 | 37 | 528 | 14.22 | 227 | 575 |
-| exceptions: the list, 6 h | 9.6 | 46 | 4.84 | 13 | 217 | 16.81 | 106 | 234 |
-| metrics: a counter's rate by service, 1 h | 74 | 187 | 2.55 | 148 | 624 | 4.21 | 328 | 635 |
-| metrics: a gauge's mean by pod of one service, 1 h | 36 | 103 | 2.91 | 48 | 130 | 2.70 | 312 | 132 |
-| metrics: p99 of a histogram by service, 1 h | 201 | 252 | 1.25 | 988 | 870 | 0.88 | 396 | 866 |
-| metrics: a counter's rate in PromQL, 1 h | 50 | 154 | 3.10 | 78 | 513 | 6.56 | 277 | 509 |
-| metrics: the list with its series counted, 1 h | 423 | 1,244 | 2.94 | 2,201 | 8,699 | 3.95 | 1,251 | 8,562 |
+| logs: newest 100, a day | 99 | 66 | 0.67 | 426 | 96 | 0.22 | 239 | 226 |
+| logs: newest 100 of one service, a day | 46 | 22 | 0.48 | 70 | 26 | 0.37 | 99 | 96 |
+| logs: newest 100 errors of one service, 1 h | 65 | 46 | 0.70 | 73 | 97 | 1.33 | 242 | 100 |
+| logs: newest 100 with a frequent text, a day | 102 | 88 | 0.86 | 334 | 110 | 0.33 | 164 | 162 |
+| logs: a text that few have, a day | 341 | 784 | 2.30 | 424 | 3,229 | 7.61 | 1,422 | 3,243 |
+| logs: a text that none has, a day | 200 | 35 | 0.17 | 107 | 56 | 0.52 | 26 | 41 |
+| logs: one user's (own attribute), a day | 259 | 287 | 1.11 | 341 | 1,618 | 4.74 | 720 | 1,634 |
+| logs: of one trace, a day | 31 | 16 | 0.52 | 31 | 51 | 1.63 | 362 | 94 |
+| logs: counted by severity, 5 min steps, a day | 253 | 261 | 1.03 | 1,854 | 2,021 | 1.09 | 315 | 2,039 |
+| logs: counted by severity, 1 min steps, 1 h | 32 | 20 | 0.62 | 114 | 112 | 0.99 | 91 | 113 |
+| logs: ten services with most errors, a day | 798 | 28 | 0.04 | 6,130 | 120 | 0.02 | 26 | 120 |
+| logs: p95 of an attribute by route, 6 h | 449 | 1,050 | 2.34 | 3,208 | 7,707 | 2.40 | 1,082 | 5,952 |
+| menu: log attributes' names | 8.7 | 0.6 | 0.07 | 11 | 12 | 1.07 | 0.6 | 14 |
+| menu: services' names | 7.5 | 0.5 | 0.07 | 20 | 13 | 0.67 | 0.5 | 12 |
+| menu: routes, among one service's logs | 129 | 163 | 1.27 | 121 | 1,250 | 10.33 | 243 | 1,275 |
+| traces: newest 100 spans, a day | 75 | 65 | 0.87 | 147 | 65 | 0.44 | 178 | 141 |
+| traces: newest 100 slow spans of one service, a day | 63 | 62 | 0.98 | 76 | 76 | 1.00 | 132 | 136 |
+| traces: one user's spans (own attribute), a day | 283 | 162 | 0.57 | 500 | 263 | 0.53 | 539 | 358 |
+| traces: 20 traces of one service, 1 h | 78 | 47 | 0.60 | 159 | 172 | 1.08 | 387 | 211 |
+| traces: p99 by service, 5 min steps, 6 h | 109 | 77 | 0.71 | 339 | 312 | 0.92 | 176 | 335 |
+| traces: errors by service and operation, a day | 102 | 19 | 0.19 | 572 | 68 | 0.12 | 62 | 80 |
+| trace: the waterfall | 63 | 35 | 0.55 | 54 | 36 | 0.66 | 177 | 88 |
+| trace: the flame graph | 50 | 16 | 0.32 | 49 | 19 | 0.39 | 158 | 72 |
+| services: the list, 1 h | 70 | 61 | 0.88 | 175 | 144 | 0.82 | 136 | 161 |
+| services: the list, a day | 355 | 341 | 0.96 | 2,499 | 2,325 | 0.93 | 365 | 2,459 |
+| services: one's top operations, 1 h | 45 | 13 | 0.28 | 50 | 77 | 1.54 | 55 | 78 |
+| services: the map, 1 h | 35 | 102 | 2.91 | 37 | 530 | 14.29 | 230 | 546 |
+| exceptions: the list, 6 h | 9.6 | 46 | 4.81 | 13 | 231 | 17.92 | 104 | 232 |
+| metrics: a counter's rate by service, 1 h | 74 | 164 | 2.23 | 148 | 649 | 4.37 | 377 | 657 |
+| metrics: a gauge's mean by pod of one service, 1 h | 36 | 87 | 2.45 | 48 | 136 | 2.83 | 378 | 137 |
+| metrics: p99 of a histogram by service, 1 h | 201 | 240 | 1.19 | 988 | 892 | 0.90 | 455 | 902 |
+| metrics: a counter's rate in PromQL, 1 h | 50 | 157 | 3.17 | 78 | 524 | 6.70 | 270 | 517 |
+| metrics: the list with its series counted, 1 h | 423 | 1,366 | 3.23 | 2,201 | 9,343 | 4.24 | 1,252 | 8,218 |
 
 | fork's time over stock's | one at a time | eight at a time |
 |---|--:|--:|
-| faster than stock | 21 of 33 | 15 of 33, and one the same |
-| median | 0.81 | 1.02 |
-| least and most | 0.03, 4.84 | 0.02, 16.81 |
+| faster than stock | 21 of 33 | 16 of 33, and one the same |
+| median | 0.86 | 1.00 |
+| least and most | 0.04, 4.81 | 0.02, 17.92 |
 | tables in S3: faster than stock on its local disk | 5 of 33 | 13 of 33 |
-| tables in S3: median | 2.17 | 1.40 |
-| tables in S3: median over the fork's own time from its local disk | 2.3 | 1.06 |
+| tables in S3: median | 2.38 | 1.37 |
+| tables in S3: median over the fork's own time from its local disk | 2.3 | 1.03 |
 
 The questions at eight at a time were asked after those at one, and by then the reader held in memory much of what they
 read from S3.
@@ -181,11 +182,12 @@ Where the fork is slower, and why:
   them in maps, and reads a page of maps whole for one record of it.
 - **Eight at a time.** A question that has much to read uses all the cores in Siglake, so eight such take up to eight
   times as long.
-- **The treemap of the metrics page**, which is not among the 33, counts every series and takes 9 to 15 s on the fork.
-  Stock was not timed on it.
+- **The treemap of the metrics page**, which is not among the 33, counts every series, takes 16.1 to 16.6 s on the fork
+  and brought the memory of Siglake's reader to 12.3 GiB. Stock was not timed on it.
 
-The menus of names are fast because the fork keeps the names it found for a minute. The memory of Siglake's reader reached
-5.6 GiB while the 33 questions were asked; ClickHouse's was not measured while it was asked.
+The menus of names are fast because the fork keeps the names it found for a minute. The memory of Siglake's reader
+reached 9.4 GiB while the names in a day of older records were read, and the 33 questions after that took it no higher;
+ClickHouse's was not measured while it was asked.
 
 ### Asking cold
 
@@ -196,15 +198,18 @@ to begin.
 
 | | stock, local disk | fork, local disk | fork, S3 | fork, S3, after six minutes |
 |---|--:|--:|--:|--:|
-| logs: newest 100, a day | 93 | 40 | 316 | 318 |
-| logs: a text that few have, a day | 518 | 641 | 2,659 | 3,243 |
-| logs: ten services with most errors, a day | 1,151 | 40 | 524 | 815 |
-| trace: the waterfall | 144 | 36 | 479 | 745 |
-| metrics: a counter's rate by service, 1 h | 98 | 241 | 911 | 762 |
+| logs: newest 100, a day | 93 | 37 | 336 | 302 |
+| logs: a text that few have, a day | 518 | 778 | 2,358 | 3,118 |
+| logs: ten services with most errors, a day | 1,151 | 49 | 475 | 741 |
+| trace: the waterfall | 144 | 43 | 436 | 696 |
+| metrics: a counter's rate by service, 1 h | 98 | 240 | 625 | 794 |
 
-Of all 33 questions the fork was the faster one in 20 from the local disk and in 2 with its tables in S3. When SigNoz's
-own server starts, the fork reads a day of names, and the first question waits for it: 0.5 to 3 s. A menu about records
-older than that day, asked first of all, took 8 s. Stock's slowest first question took 1.2 s.
+Of all 33 questions the fork was the faster one in 21 from the local disk and in 2 with its tables in S3. The text that
+few records have was asked four times after six quiet minutes in S3, three of them before the last changes to the code,
+and took between 3.1 and 10 s. When SigNoz's own server starts, the fork has yet to read what names there are, and the
+first questions wait for that. Asked first after such a start, with nothing of the tables in memory, the middle one of
+the 33 took 0.32 s from the local disk, the list of a day's services 4.4 s and the menu of services' names 13 s. Stock's
+slowest took 1.2 s.
 
 ### From sending to seeing
 
@@ -213,10 +218,10 @@ most of 20 records, of 10 for S3.
 
 | | stock | fork, local disk | fork, S3 |
 |---|--:|--:|--:|
-| a log in the Logs explorer | 1,009, 1,022 | 3,105, 4,090 | 3,027, 4,080 |
-| a trace's waterfall | 986, 1,049 | 3,088, 4,129 | 3,017, 4,101 |
-| a span in the Traces explorer | 1,006, 1,023 | 2,028, 3,324 | 3,043, 3,206 |
-| a point in a panel | 1,003, 1,012 | 3,071, 4,091 | 3,027, 3,990 |
+| a log in the Logs explorer | 1,009, 1,022 | 2,995, 3,013 | 2,954, 3,027 |
+| a trace's waterfall | 986, 1,049 | 2,016, 3,023 | 3,063, 4,016 |
+| a span in the Traces explorer | 1,006, 1,023 | 2,993, 3,052 | 3,029, 3,130 |
+| a point in a panel | 1,003, 1,012 | 3,008, 3,043 | 3,001, 3,136 |
 
 This is with Siglake writing and committing once a second each, as in the compose file here. Its defaults of five seconds
 and five would show a record later.
@@ -232,34 +237,34 @@ together field by field. What may differ without counting as a difference has a 
 ids, the order of rows that tie, the last bits of a sum, a percentile within 1.1% where ClickHouse's own is of a sample.
 `tests/siglake/README.md` says how to run it.
 
-Every suite was run on the last code that this page describes, against the pre-release build of Siglake 1.0.2, and the
-counts are of one run. In it the fork reads names in all records, however old (`keys_lookback` 0), and anew for every
-question, since each test has records of its own. The suite `siglakenames` is the exception: its server keeps names, as
-the fork does unless told otherwise, and it asks through SigNoz's result cache, as the pages do. SigNoz's own tests
-mostly ask to be answered without that cache.
+Every suite was run on the last code that this page describes, against Siglake 1.0.2-rc.4, and the counts are of one
+run. In it the fork reads names in all records, however old (`keys_lookback` 0), and anew for every question, since each
+test has records of its own. The suite `siglakenames` is the exception: its server keeps names, as the fork does unless
+told otherwise, and it asks through SigNoz's result cache, as the pages do. SigNoz's own tests mostly ask to be answered
+without that cache.
 
 | calls | of SigNoz's own tests | of the tests that the fork adds | together |
 |---|--:|--:|--:|
-| that ask for telemetry, compared | 4,071 | 795 | 4,866 |
-| equal | 3,804 | 736 | 4,540 |
-| of the equal ones, empty on both | 248 | 98 | 346 |
-| refused by the fork, with the typed error | 237 | 46 | 283 |
-| different | 30 | 13 | 43 |
+| that ask for telemetry, compared | 4,066 | 804 | 4,870 |
+| equal | 3,796 | 743 | 4,539 |
+| of the equal ones, empty on both | 243 | 98 | 341 |
+| refused by the fork, with the typed error | 238 | 46 | 284 |
+| different | 32 | 15 | 47 |
 
 59 more calls are of tests that write rows which no OTLP sender could have caused, and are left out. To see what the
 comparison itself gets wrong, stock was compared with a second stock in the same way, on v0.156.0: 3,747 of 3,748
 answers were equal.
 
 The further runs told of here, with old records, on Siglake 1.0.1, with one of SigNoz's experimental switches and in the
-browser, were made before the last change to the code. That change is to what SigNoz's result cache keeps.
+browser, are of the same code.
 
 **With records that are two days old.** What the fork forgets when it looks for names in the last 24 hours only, which
 is what it does unless told otherwise, could not show in these runs. So the suites were run once more with every record
 made two days old and that setting, all but the alert rules, which look at the present, and `siglakenames`, which makes
-old records itself. Of 4,713 calls 4,290 were equal, 283 refused and 140 different. Of the different ones 88 are menus
+old records itself. Of 4,882 calls 4,459 were equal, 284 refused and 139 different. Of the different ones 88 are menus
 and lists that the tests ask for without a time, and which then lack what is two days old ("Known gaps"). In 4 more
 menus the fork has the values that SigNoz's own test asks for, and stock has not. 3 are series that have fallen silent,
-in the menus of variables. The other 45 are of the kinds told below. An earlier run had 2 answers more with the same
+in the menus of variables. The other 44 are of the kinds told below. An earlier run had 3 answers more with the same
 rows and a warning too many, that a name is not known: SigNoz had most of the range in its cache, and in what it still
 asked for no record has the name. Before old names were looked for, 60 of 93 calls of three of these suites differed.
 
@@ -274,6 +279,7 @@ asked for no record has the name. Before old names were looked for, 60 of 93 cal
 | 4 | the values of every field at once |
 | 3 | the cost meter |
 | 2 | audit logs |
+| 1 | an aggregation that names a field and no function, to which stock says 500 |
 
 **Different**, in both together:
 
@@ -286,37 +292,32 @@ asked for no record has the name. Before old names were looked for, 60 of 93 cal
 | 4 | funnels without steps: 500 on both, in other words |
 | 3 | an experimental switch that keeps span attributes as JSON, which the fork does not follow |
 | 3 | one metric stored under two names, behind an experimental switch: a fault in Siglake's reader, 500 |
-| 1 | how long an alert stayed on average, by 15 seconds: in these tests a rule is looked at every 15 seconds, by each server at moments of its own |
-| 1 | the order of the rows of a query in ClickHouse SQL that asks for none: the fork gives the earliest first |
+| 2 | how long alerts stayed on average, by 15 seconds: in these tests a rule is looked at every 15 seconds, by each server at moments of its own |
+| 2 | whether a counter only rises, where its records disagree: the fork says what the newest does, as SigNoz's own test asks, and stock does so in some runs |
+| 2 | the page of usage: stock's is empty in some runs, since the table that it reads is not filled yet, where the fork counts spans by whole hours |
 | 1 | a label with a backslash in it: the fork gives what SigNoz's own test asks for |
-| 1 | the value in one alert on AI traces, 480 on stock and 420 here. Stock's statement does not order its points, and in repeated runs its value changed |
+| 1 | the value in one alert on AI traces, 525 on stock and 435 here. Stock's statement does not order its points, and in repeated runs its value changed |
 | 1 | a message that names the user it refuses by the server's own id |
 
-Three more differences are known, which earlier runs showed and this one did not. Whether a counter only rises, where
-its records disagree: the fork says what the newest does, as SigNoz's own test asks, and stock does so in some runs. The
-page of usage: stock's is empty, since the table that it reads is not filled, where the fork counts spans by whole
-hours. And the minute at which an alert's series of triggers begins, which can be the next one, since the two servers
-look at a rule at moments of their own.
+Two more differences are known, which earlier runs showed and this one did not. The order of the rows of a query in
+ClickHouse SQL that asks for none: the fork gives the earliest first. And the minute at which an alert's series of
+triggers begins, which can be the next one, since the two servers look at a rule at moments of their own.
 
-**On the released Siglake 1.0.1**, which can be had today, every suite was run once with the code of the fork as it was
-before it read ClickHouse SQL and looked for the names of older and late records. The same code was run on both. The
-counts are of both kinds of tests:
+**On the released Siglake 1.0.1** every suite was run once as well, with the same code. The counts are of both kinds of
+tests:
 
-| | pre-release build | Siglake 1.0.1 |
+| | 1.0.2-rc.4 | 1.0.1 |
 |---|--:|--:|
-| compared | 4,703 | 4,703 |
-| equal | 4,389 | 4,393 |
-| refused | 268 | 268 |
-| different | 46 | 42 |
+| compared | 4,870 | 4,850 |
+| equal | 4,539 | 4,522 |
+| refused | 284 | 284 |
+| different | 47 | 44 |
 
-The same 268 calls are refused. 41 of the different ones are the same in both, the fault with one metric under two names
-among them. The other five and one depend on the run and not on the release: how long alerts stayed, when one began, the
-value in another, and what stock says of a counter whose records disagree. Three suites were run on 1.0.1 again later:
-the fork's own two, without the alerts, and SigNoz's for AI traces. Of 787 calls 730 were equal, 46 refused and 11
-different, and the same 11 differ on the pre-release build. No speed on this page is of 1.0.1.
-
-The suite of one experimental switch of SigNoz's (`use_json_body`, off by default) is not in these figures. The fork does
-not follow the switch, and 25 of that suite's calls differ.
+How many calls there are depends on how often a test asks until it sees what it waits for. The same 284 calls are
+refused. 40 of the different ones are the same in both, the fault with one metric under two names among them. The other
+seven and four depend on the run and not on the release: how long alerts stayed, the value in another, what stock says
+of a counter whose records disagree, stock's page of usage when it is still empty, and the order of rows for which
+nobody asked. No speed on this page is of 1.0.1.
 
 ### In the browser
 
@@ -326,14 +327,14 @@ licence.
 
 | | tests |
 |---|--:|
-| pass on both | 724 |
+| pass on both | 723 |
 | fail on both, and so say nothing about the fork | 47 |
 | skipped on both | 15 |
-| **pass on stock, fail on the fork** | **3** |
+| **pass on stock, fail on the fork** | **4** |
 
-The three ask for what is refused: two pages of the cost meter, and a dashboard variable in ClickHouse SQL of a kind
-that is not translated. A fourth is not to be relied on, the page of one service: it passed in this run, failed in the
-one before, and fails each time when it is run alone. Stock lists a service's operations by when their spans were
+Three of the four ask for what is refused: two pages of the cost meter, and a dashboard variable in ClickHouse SQL of a
+kind that is not translated. The fourth is not to be relied on, the page of one service: it failed in this run, passed
+in the one before, and fails each time when it is run alone. Stock lists a service's operations by when their spans were
 written, the fork by the spans' own time. The test sends spans half an hour old and asks for the last thirty minutes,
 and the fork finds none. Why it passed among the others was not looked into.
 
@@ -350,10 +351,10 @@ and the fork finds none. Why it passed among the others was not looked into.
 | A variable's menu lacks series that are silent | a query for labels that says nothing of time looks back 24 hours, or to the start of the dashboard's range where that is earlier. Stock lists a series for as long as it keeps it | Siglake has no table of series: every point is read | `keys_lookback` sets it, 0 for no end. See below for what that costs |
 | **Conditions on a path into a log body that is JSON** | refused | Siglake has no such condition | Siglake, on its list, one of its larger items; then the fork |
 | **How long rows are kept** | not shown and not set by SigNoz's settings page; `siglake retention` does both | Siglake's reader does not say it over HTTP | showing it: Siglake, on its list, then the fork. Setting it over HTTP: not planned |
-| **A filter with very many conditions** | one of 1,000 joined with `OR` in the Logs explorer ended Siglake's reader, the pre-release build and 1.0.1. One of 400 did not. The compose file here starts the reader again; what is asked meanwhile fails with an error | the reader works through such a chain by calls within calls, and its stack ends | Siglake. To be run again when 1.0.2 is released |
-| Metrics are slower than on stock | 1.3 to 3.1 times, up to 6.6 with eight at a time | labels are read at every point | Siglake: a number for each series, planned with its metrics query language; no release is set |
-| The service map and the exceptions are slower | 3 and 5 times, 14 and 17 with eight at a time | no table is made ahead for them | not on Siglake's list, not planned in the fork |
-| A record's own attributes are slow to read | up to 2.6 times, 10 with eight at a time | values are read where only names are asked for; large pages | Siglake: the first is on its list, the second is to be measured first |
+| **A filter with very many conditions** | slow, and refused from about 2,000 on. On 1.0.2-rc.4 a filter in the Logs explorer over a nearly empty table took 0.4 s with 400 conditions joined with `OR`, 2.3 s with 1,000 and 9.2 s with 1,996; a longer one is refused with an error that says why. On the released 1.0.1 one of 1,000 ended Siglake's reader, and one of 700 did not. The compose file here starts the reader again; what is asked meanwhile fails with an error | the time to plan such a filter grows with the square of its conditions | Siglake. It is not on its list |
+| Metrics are slower than on stock | 1.2 to 3.2 times, up to 6.7 with eight at a time | labels are read at every point | Siglake: a number for each series, planned with its metrics query language; no release is set |
+| The service map and the exceptions are slower | 3 and 5 times, 14 and 18 with eight at a time | no table is made ahead for them | not on Siglake's list, not planned in the fork |
+| A record's own attributes are slow to read | up to 2.3 times, 10 with eight at a time | values are read where only names are asked for; large pages | Siglake: the first is on its list, the second is to be measured first |
 | A new record shows after 3 s | 1 s on stock | files are written, then committed, once a second each | not planned |
 | Columns and indexes for single attributes | refused; the list of them is empty | Siglake indexes all attributes, when the table is made that way | not planned: there is nothing to choose |
 | The cost meter and audit logs | refused | they read ClickHouse tables of their own, which the fork has no counterpart for | not planned |
@@ -370,15 +371,15 @@ and the fork finds none. Why it passed among the others was not looked into.
 reads those of the newest records, by the records' own times. Of a span it is the end that counts. A record that comes
 more than about ten minutes after its own time is not among them. So the last day is read again once in an hour (60
 times `keys_ttl`), and within ten minutes (10 times) when an attribute, a metric's label or a service was asked for by
-its name, or a metric searched for, and not found. A reading that fails is tried again after a minute. Until then a name
-that only such records have is missing from the menus and lists, without a warning, and a filter on it looks among a
-record's own attributes only, with a warning. Where other records have the name too, as another type or as the
-resource's, there is no warning. SigNoz keeps the points of a chart in its result cache, for a week if
-`querier.cache_ttl` says nothing else. There an answer is kept for what the names in the question were when it was
-given. When a late one is found the question is another to the cache and is asked anew, so that a chart that was asked
-for too early is wrong only until then. Who opens a list without searching for the name does not make it come sooner.
-Names in records that came more than a day late are found after the server's next start, by a question about their time.
-If each record had its time of arrival none of this would be needed. Siglake has none yet.
+its name, or a metric searched for, and not found. A reading that fails is tried again after a minute, and none is made
+while older records are being read. Until then a name that only such records have is missing from the menus and lists,
+without a warning, and a filter on it looks among a record's own attributes only, with a warning. Where other records
+have the name too, as another type or as the resource's, there is no warning. SigNoz keeps the points of a chart in its
+result cache, for a week if `querier.cache_ttl` says nothing else. There an answer is kept for what the names in the
+question were when it was given. When a late one is found the question is another to the cache and is asked anew, so
+that a chart that was asked for too early is wrong only until then. Who opens a list without searching for the name does
+not make it come sooner. Names in records that came more than a day late are found after the server's next start, by a
+question about their time. If each record had its time of arrival none of this would be needed. Siglake has none yet.
 
 **Menus without a time.** The search box of an explorer asks which names there are and which values one of them has, and
 the pickers of a metric ask which metrics there are. None of them says for what time. The fork answers with the names
@@ -404,8 +405,8 @@ lists had none:
   order in which the Logs explorer asks for it. An older record can have an attribute that is named like a column, and a
   filter on that name is one on both, so an answer with such a filter has the warning until those records are read. Of
   ten questions over records that had ended more than a day before, one had as many rows and names as on stock before,
-  and all ten after. The first question that needs an older name waited 6.2 s over a day of 100 million log records, and
-  the first list of services 3.7 s over 48 million spans.
+  and all ten after. A question with a name that none of a day's 100 million log records has waited 2.3 to 4.3 s when it
+  was the first, and the first list of services 4.3 s over 48 million spans.
 - **Spans that take long.** A span carries the time at which it began, and is sent when it has ended. The fork looked
   for new operations by that time, so a service whose only span was a job of half an hour was missing from the list of
   services until the server was started again, and nothing said so. Now spans are read by when they ended. The test for
@@ -429,9 +430,9 @@ ClickHouse by default, and 4 MiB in the SQL that is written for it; the word `IN
 reads twice what follows each, and 32 KiB made of it took that parser half a minute; 100 conditions, and 100 things
 selected, grouped or ordered by; 1,000 signs in a pattern of `LIKE`; and 10,000 rows in an answer about series, unless
 the statement has a smaller `LIMIT`. Patterns on metric names may come to 250 conditions in Siglake, since a metric can
-be stored under a shorter name than SigNoz gives it. The bounds are also there because the pre-release build of Siglake
-named above ends when a condition is too long a chain: 400 conditions on a label, joined with `OR`, ended its reader,
-and 200 did not. The query builder's own filters have no such bound ("Known gaps").
+be stored under a shorter name than SigNoz gives it. The bounds are also there because of Siglake: 300 conditions on a
+label, joined with `OR`, ended the reader of the released 1.0.1, and 200 did not. 1.0.2-rc.4 took 6.5 s to plan 700 and
+refused 1,000. The query builder's own filters have no such bound ("Known gaps").
 
 Two more things to know. A query for exceptions that asks for no order has its rows in the order of time here, and in
 any order on stock, so an alert on the last value looks at the latest here. And a condition on the time keeps the
@@ -445,8 +446,8 @@ time is given a beginning: 24 hours ago, or the start of the dashboard's time ra
 no point since then is in stock's menu and not in the fork's. A question that has any condition on the time keeps that.
 `keys_lookback` sets the 24 hours, and 0 lifts the bound. The fork then reads every point that is kept. What that costs,
 over the 120 million points told of above (200 metrics of 5,000 series, two hours), asked of Siglake one question at a
-time: 31 ms for one metric, 0.7 s for 80 metrics by the start of their name, 1.75 s for all of them. Ten askers of the
-prefix at once waited 7.5 s. A day at that rate has twelve times the points. An answer is given again for a minute
+time: 39 ms for one metric, 0.8 s for 80 metrics by the start of their name, 1.8 s for all of them. Ten askers of the
+prefix at once waited 7.4 s. A day at that rate has twelve times the points. An answer is given again for a minute
 (`keys_ttl`).
 
 Of 169 queries from SigNoz's dashboards repository, its built-in dashboards, its docs and its guides, 80 are translated:
@@ -466,7 +467,7 @@ In order. Small is a day or two for one engineer, medium one to three weeks, lar
 
 | | what | size |
 |--:|---|---|
-| 1 | Siglake 1.0.2, when it is released: build on it, run every suite and every timing again, and replace the figures on this page | small |
+| 1 | Siglake 1.0.2, when it is released: run every suite and every timing on it again, and replace the figures on this page | small |
 | 2 | Follow SigNoz's releases. From v0.156.0 to v0.157.0 it took one conflict (`go.mod`), four changed interfaces and about 140 lines | small, each time |
 | 3 | A deployment on several machines, tables in an object store, under load for days | medium |
 | 4 | Conditions on JSON bodies, once Siglake has them. They are most of the questions about telemetry itself that the tests see refused | medium |
@@ -482,17 +483,15 @@ image, whose web pages are used as they are.
 
 ```bash
 docker build -f deploy/siglake/Dockerfile -t signoz-on-siglake:v0.157.0 .
-docker build -f deploy/Dockerfile -t siglake:dev \
-  https://github.com/siglake/siglake.git#d6cdb029e198a12784ccdcd806b364c0f3dd3eab
 docker compose -f deploy/siglake/compose.yaml up --detach
 ```
 
 SigNoz is then at <http://localhost:8080> and takes OTLP at ports 4317 (gRPC) and 4318 (HTTP).
 `docker compose -f deploy/siglake/compose.yaml down --volumes` takes it all away again, the telemetry included.
 
-The second command builds Siglake at the commit that the figures and the tests on this page are of. The compose file also
-came up on the released Siglake 1.0.1, without that command and with
-`SIGLAKE_IMAGE=ghcr.io/siglake/siglake:1.0.1` set, and logs, spans and points sent to it showed.
+The compose file takes Siglake's published image `ghcr.io/siglake/siglake:1.0.2-rc.4`, the release that the figures and
+the tests on this page are of. `SIGLAKE_IMAGE` names another. With `SIGLAKE_IMAGE=ghcr.io/siglake/siglake:1.0.1`, the
+last release that is not a pre-release, it came up as well, and logs, spans and points sent to it showed.
 
 The settings, as environment variables of SigNoz's server or as keys of its configuration file (`conf/example.yaml`):
 
@@ -520,6 +519,6 @@ Without Docker, `go build -C cmd/community -tags timetzdata` builds the server a
   - `-kind metrics -series 1000000 -span 2h -start 2026-12-22T10:00:00Z`
 - **The comparison:** `tests/siglake/README.md`.
 - **The timings:** `tests/siglake/timing/README.md`. It has the two stacks and their settings, the loading, the 33
-  questions, and how soon a record shows. The scripts were put in order for this repository after the figures on this
-  page were taken, and have been run since with a hundredth of the telemetry. For the figures Siglake's programs ran
+  questions, and how soon a record shows. The scripts were made for this repository out of those that the figures on
+  this page were taken with, and have been run with a hundredth of the telemetry. For the figures Siglake's programs ran
   without containers.

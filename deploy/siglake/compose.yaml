@@ -6,11 +6,11 @@
 #
 # SigNoz is then at http://localhost:8080 and takes OTLP at 4317 (gRPC) and 4318 (HTTP). The passwords are for a trial on
 # one machine, which is why only its own address is listened on.
-# SIGLAKE_IMAGE is the image of Siglake. OVERVIEW.md says which one this was run with, and how to build it.
+# SIGLAKE_IMAGE is another image of Siglake, if not the one that the figures and the tests in OVERVIEW.md are of.
 name: signoz-on-siglake
 
 x-siglake: &siglake
-  image: ${SIGLAKE_IMAGE:-siglake:dev}
+  image: ${SIGLAKE_IMAGE:-ghcr.io/siglake/siglake:1.0.2-rc.4}
   environment:
     SIGLAKE_CATALOG: postgres://siglake:siglake@catalog/siglake
   volumes: ["siglake:/var/lib/siglake"]

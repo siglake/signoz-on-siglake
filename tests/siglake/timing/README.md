@@ -25,7 +25,7 @@ python3 $at/visible.py http://127.0.0.1:8081 http://127.0.0.1:5318
 docker compose -f $at/stock/compose.yaml stop
 ```
 
-Then the fork, whose image and Siglake's are built first (`OVERVIEW.md`, "Build and run"):
+Then the fork, whose image is built first (`OVERVIEW.md`, "Build and run"):
 
 ```bash
 fork="docker compose -f deploy/siglake/compose.yaml -f $at/fork.yaml"
