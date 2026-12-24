@@ -65,6 +65,7 @@ func NewFactory(hooks ...factory.ProviderFactory[telemetrystore.TelemetryStoreHo
 		}
 		s := &store{settings: factory.NewScopedProviderSettings(settings, "github.com/SigNoz/signoz/pkg/siglake/store"), client: asks, workspace: config.Siglake.Workspace,
 			keeping: Keeping{TTL: config.Siglake.KeysTTL, Lookback: config.Siglake.KeysLookback}, shared: map[string]any{}}
+		s.keeping.Logger = s.settings.Logger()
 		for _, made := range hooks {
 			hook, err := made.New(ctx, settings, config)
 			if err != nil {

@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"math"
 	"slices"
 	"strconv"
@@ -373,6 +375,34 @@ func TestKeptFindsWhatCameLate(t *testing.T) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	assert.Nil(t, k.behind, "not at every miss")
+}
+
+// Who waits for older records is not told that what came late was not read.
+func TestKeptWaitsOnWhereWhatCameLateFailed(t *testing.T) {
+	now, r, late := time.Now(), &readings{}, make(chan struct{})
+	var said bytes.Buffer
+	r.fails = func(from, until time.Time) error {
+		if until.IsZero() && len(r.parts) > 1 {
+			<-late
+			return errors.NewInternalf(errors.CodeInternal, "out of memory")
+		}
+		return nil
+	}
+	k := &Kept[string, bool]{Keeping: Keeping{TTL: time.Hour, Lookback: 24 * time.Hour, Logger: slog.New(slog.NewTextHandler(&said, nil))}, Read: r.of(records{"old": now.Add(-50 * time.Hour)})}
+	_, err := k.All(t.Context(), Lately)
+	require.NoError(t, err)
+	k.mu.Lock()
+	k.renewed = k.renewed.Add(-renewal * time.Hour)
+	k.mu.Unlock()
+	_, err = k.All(t.Context(), Lately)
+	require.NoError(t, err)
+	time.AfterFunc(50*time.Millisecond, func() { close(late) })
+	found, err := k.All(t.Context(), now.Add(-72*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"old": true}, found)
+	done(t, k)
+	assert.Contains(t, said.String(), "was not read")
+	assert.Contains(t, said.String(), "out of memory")
 }
 
 func TestTold(t *testing.T) {

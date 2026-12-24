@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"sync"
 	"time"
@@ -18,6 +19,8 @@ type Keeping struct {
 	// Lookback is how far back the first reading goes, 0 for everything. What asks about an older time has the older
 	// records read when it does.
 	Lookback time.Duration
+	// Logger is told why a reading failed that is part of nobody's question, where there is one.
+	Logger *slog.Logger
 }
 
 // Lately is the time to ask from where a question says none.
@@ -59,7 +62,7 @@ type Kept[K comparable, V any] struct {
 type behind struct {
 	// further is closed when a part of it is done, and is then another.
 	further chan struct{}
-	// err is why the last part failed.
+	// err is why the last part of the older records failed.
 	err error
 }
 
@@ -158,7 +161,13 @@ func (k *Kept[K, V]) part(b *behind, from, until time.Time) bool {
 		close(b.further)
 		b.further = make(chan struct{})
 	}()
-	if b.err = err; err != nil {
+	if !until.IsZero() { // nobody waits for what came late, only for what is older than all that was read
+		b.err = err
+	}
+	if err != nil {
+		if k.Logger != nil {
+			k.Logger.WarnContext(ctx, "which names the records of a time have was not read", slog.Time("from", from), slog.Time("until", until), errors.Attr(err))
+		}
 		return false
 	}
 	// What came meanwhile stays. Of a key that both have, Read has put the records of this part to what was known when it
