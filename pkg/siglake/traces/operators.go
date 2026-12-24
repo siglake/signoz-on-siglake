@@ -313,7 +313,11 @@ where parent_span_id is null group by %[5]s`, strings.Join(j.parts, ", "), strin
 			}
 		}
 		if by != "" {
-			orders = append(orders, fmt.Sprintf("%s %s nulls last", sqlgen.Ident(by), order.Direction.StringValue()))
+			term, err := sqlgen.OrderTerm(sqlgen.Ident(by), order.Direction)
+			if err != nil {
+				return nil, err
+			}
+			orders = append(orders, term)
 		}
 	}
 	if len(orders) == 0 {

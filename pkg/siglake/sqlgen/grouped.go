@@ -110,15 +110,20 @@ func (g *Grouped) results(ctx context.Context, rateInterval uint64, warnings *[]
 func (g *Grouped) groupOrder(order qbtypes.ResolvedOrderBy) (string, error) {
 	for i := range g.GroupBy {
 		if g.GroupBy[i].Name == order.Key.Name {
-			return orderTerm(Ident(fmt.Sprintf("__GROUP_BY_KEY_%d_%s", i, order.Key.Name)), order.Direction), nil
+			return OrderTerm(Ident(fmt.Sprintf("__GROUP_BY_KEY_%d_%s", i, order.Key.Name)), order.Direction)
 		}
 	}
 	return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "the result cannot be ordered by `%s`: it is neither grouped by nor an aggregation", order.Key.Name)
 }
 
-// orderTerm puts the rows without a value last either way, as ClickHouse does.
-func orderTerm(sql string, direction qbtypes.OrderDirection) string {
-	return fmt.Sprintf("%s %s nulls last", sql, direction.StringValue())
+// OrderTerm puts the rows without a value last either way, as ClickHouse does. Only the two directions that there are become
+// SQL; anything else is refused. None is asc, as in SQL.
+func OrderTerm(sql string, direction qbtypes.OrderDirection) (string, error) {
+	switch direction {
+	case qbtypes.OrderDirectionAsc, qbtypes.OrderDirectionDesc, qbtypes.OrderDirection{}:
+		return fmt.Sprintf("%s %s nulls last", sql, direction.StringValue()), nil
+	}
+	return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "the direction of an order is `asc` or `desc`, not %q", direction.StringValue())
 }
 
 func where(conds []string) string {
@@ -221,18 +226,20 @@ func (g *Grouped) table(p groupedSQL) (string, []Out, error) {
 	sql := g.having(fmt.Sprintf("select %s from %s%s%s", strings.Join(selects, ", "), g.From, where(p.conds), grouping(len(p.keys))))
 	var orders []string
 	for _, order := range g.Order {
+		var term string
+		var err error
 		if order.IsAggregation {
-			orders = append(orders, orderTerm(Ident(fmt.Sprintf("__result_%d", order.AggregationIndex)), order.Direction))
-			continue
+			term, err = OrderTerm(Ident(fmt.Sprintf("__result_%d", order.AggregationIndex)), order.Direction)
+		} else {
+			term, err = g.groupOrder(order)
 		}
-		term, err := g.groupOrder(order)
 		if err != nil {
 			return "", nil, err
 		}
 		orders = append(orders, term)
 	}
 	if len(orders) == 0 && len(p.results) > 0 {
-		orders = append(orders, orderTerm(`"__result_0"`, qbtypes.OrderDirectionDesc))
+		orders = append(orders, `"__result_0" desc nulls last`)
 	}
 	if len(orders) > 0 && (len(p.keys) > 0 || g.Having != "") {
 		sql += " order by " + strings.Join(orders, ", ")

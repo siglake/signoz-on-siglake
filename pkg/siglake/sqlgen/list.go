@@ -70,6 +70,7 @@ func (l *List) Statement(ctx context.Context) (*qbtypes.Statement, Filter, error
 		conds = append(conds, filter.SQL)
 	}
 	var orders, ordered []string
+	byTime := false
 	for i := range l.Order {
 		order := &l.Order[i]
 		selected, err := Select(ctx, l.Source, l.Options.Query, &order.Key.TelemetryFieldKey, telemetrytypes.FieldDataTypeUnspecified, l.Options.Keys)
@@ -84,9 +85,15 @@ func (l *List) Statement(ctx context.Context) (*qbtypes.Statement, Filter, error
 			ordered = append(ordered, fmt.Sprintf("%s as %s", selected.SQL, term))
 			shape = append(shape, Out{As: AsNothing})
 		}
-		orders = append(orders, orderTerm(term, order.Direction))
+		if i == 0 {
+			byTime = term == "timestamp_ns"
+		}
+		if term, err = OrderTerm(term, order.Direction); err != nil {
+			return nil, Filter{}, err
+		}
+		orders = append(orders, term)
 	}
-	if len(l.Order) > 0 && orders[0] == orderTerm("timestamp_ns", l.Order[0].Direction) {
+	if byTime {
 		edge, err := l.edge(ctx, conds, l.Order[0].Direction)
 		if err != nil {
 			return nil, Filter{}, err
@@ -126,7 +133,8 @@ func Several(columns ...string) string { return strings.Join(columns, "\x00") }
 // edge finds how far a list of so many records reaches by time alone, which the reader answers without reading the
 // range: ordered by time and by more it would read every row of it, and with all of a record's columns it would read
 // them of many more records than it gives. The list is then asked for within that reach, and records of one nanosecond
-// stay in the order of what is after the time. A range without a record is not read a second time.
+// stay in the order of what is after the time. A range without a record is not read a second time. The direction is one that
+// OrderTerm has let pass.
 func (l *List) edge(ctx context.Context, conds []string, direction qbtypes.OrderDirection) (string, error) {
 	asked, err := l.Asker.Ask(ctx, fmt.Sprintf("select timestamp_ns from %s%s order by timestamp_ns %s limit %d", l.From, where(conds), direction.StringValue(), l.Limit+max(l.Offset, 0)))
 	if err != nil {

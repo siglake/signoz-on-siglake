@@ -7,6 +7,7 @@ import (
 	"github.com/SigNoz/signoz/pkg/errors"
 
 	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
+	"github.com/SigNoz/signoz/pkg/valuer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -171,4 +172,14 @@ func TestTheNameOfAnAggregationInAText(t *testing.T) {
 	first, second := "count(*) filter (where a = ' or (select 1) = 1 or a <> ')", "count(*) filter (where a = 'siglake_aggregation_0()')"
 	v := &aggregates{expression: "siglake_aggregation_0() + siglake_aggregation_1()", made: []call{{"siglake_aggregation_0", first}, {"siglake_aggregation_1", second}}}
 	assert.Equal(t, "cast("+first+" as double) + cast("+second+" as double)", v.written(60))
+}
+
+func TestDirectionOfAnOrder(t *testing.T) {
+	for text, want := range map[string]string{"DESC": "x desc nulls last", "asc": "x asc nulls last", "": "x  nulls last"} {
+		got, err := OrderTerm("x", qbtypes.OrderDirection{String: valuer.NewString(text)})
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+	_, err := OrderTerm("x", qbtypes.OrderDirection{String: valuer.NewString("desc, (select count(*) from other.logs)")})
+	assert.ErrorContains(t, err, "the direction of an order is `asc` or `desc`, not \"desc, (select count(*) from other.logs)\"")
 }
