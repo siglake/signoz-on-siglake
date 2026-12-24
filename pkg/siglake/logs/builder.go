@@ -188,7 +188,7 @@ func (b *builder) grouped(ctx context.Context, source Source, query qbtypes.Quer
 		g.Filter = query.Filter.Expression
 	}
 	if query.Having != nil && query.Having.Expression != "" {
-		having, err := querybuilder.NewHavingExpressionRewriter().RewriteForLogs(query.Having.Expression, query.Aggregations)
+		having, err := sqlgen.Having(querybuilder.NewHavingExpressionRewriter().RewriteForLogs(query.Having.Expression, query.Aggregations))
 		if err != nil {
 			return nil, sqlgen.Filter{}, err
 		}

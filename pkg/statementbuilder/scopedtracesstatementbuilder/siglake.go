@@ -508,7 +508,7 @@ func (b *inSiglake) ofTraces(ctx context.Context, orgID valuer.UUID, start, end 
 		g.Aggregations = append(g.Aggregations, sqlgen.Aggregation{Expression: aggregation.Expression})
 	}
 	if query.Having != nil && strings.TrimSpace(query.Having.Expression) != "" {
-		if g.Having, err = querybuilder.NewHavingExpressionRewriter().RewriteForTraces(query.Having.Expression, query.Aggregations); err != nil {
+		if g.Having, err = sqlgen.Having(querybuilder.NewHavingExpressionRewriter().RewriteForTraces(query.Having.Expression, query.Aggregations)); err != nil {
 			return nil, err
 		}
 	}

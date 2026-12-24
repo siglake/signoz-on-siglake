@@ -151,7 +151,7 @@ func (b *builder) Build(ctx context.Context, orgID valuer.UUID, start, end uint6
 
 	where := ""
 	if q.Having != nil && q.Having.Expression != "" && !requestType.CountsIntoBuckets() {
-		having, err := querybuilder.NewHavingExpressionRewriter().RewriteForMetrics(q.Having.Expression, q.Aggregations)
+		having, err := sqlgen.Having(querybuilder.NewHavingExpressionRewriter().RewriteForMetrics(q.Having.Expression, q.Aggregations))
 		if err != nil {
 			return nil, err
 		}

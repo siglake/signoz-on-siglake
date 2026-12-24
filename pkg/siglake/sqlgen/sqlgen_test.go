@@ -6,6 +6,7 @@ import (
 
 	"github.com/SigNoz/signoz/pkg/errors"
 
+	"github.com/SigNoz/signoz/pkg/querybuilder"
 	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
 	"github.com/SigNoz/signoz/pkg/valuer"
 	"github.com/stretchr/testify/assert"
@@ -182,4 +183,19 @@ func TestDirectionOfAnOrder(t *testing.T) {
 	}
 	_, err := OrderTerm("x", qbtypes.OrderDirection{String: valuer.NewString("desc, (select count(*) from other.logs)")})
 	assert.ErrorContains(t, err, "the direction of an order is `asc` or `desc`, not \"desc, (select count(*) from other.logs)\"")
+}
+
+func TestHavingBeginsNoComment(t *testing.T) {
+	read := func(condition string) (string, error) {
+		return Having(querybuilder.NewHavingExpressionRewriter().RewriteForLogs(condition, []qbtypes.LogAggregation{{Expression: "count()"}}))
+	}
+	got, err := read("count() > 5 - -5 and count() > - 5")
+	require.NoError(t, err)
+	assert.Equal(t, "(__result_0 > 5 - -5 AND __result_0 > -5)", got)
+	for _, condition := range []string{"count() > --5", "count() > - -5", "--count() > 5", "count() - --5 > 0"} {
+		_, err = read(condition)
+		assert.ErrorContains(t, err, "`Having` has two minus signs side by side", condition)
+	}
+	_, err = read("count() > other.logs")
+	assert.ErrorContains(t, err, "Invalid references in `Having` expression")
 }

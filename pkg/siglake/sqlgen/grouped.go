@@ -199,6 +199,15 @@ func grouping(n int) string {
 	return " group by " + positions(n)
 }
 
+// Having takes a condition whose names are ours by now, beside numbers and signs. Two minus signs side by side are the one
+// thing in it that means something else in SQL, the beginning of a comment that hides what follows.
+func Having(condition string, err error) (string, error) {
+	if err == nil && strings.Contains(condition, "--") {
+		return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "`Having` has two minus signs side by side")
+	}
+	return condition, err
+}
+
 func (g *Grouped) having(sql string) string {
 	if g.Having == "" {
 		return sql

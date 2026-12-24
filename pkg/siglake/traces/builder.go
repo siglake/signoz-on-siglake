@@ -231,7 +231,7 @@ func grouped(ctx context.Context, g *sqlgen.Grouped, query query, requestType qb
 		g.Aggregations = append(g.Aggregations, asked)
 	}
 	if query.Having != nil && query.Having.Expression != "" {
-		having, err := querybuilder.NewHavingExpressionRewriter().RewriteForTraces(query.Having.Expression, query.Aggregations)
+		having, err := sqlgen.Having(querybuilder.NewHavingExpressionRewriter().RewriteForTraces(query.Having.Expression, query.Aggregations))
 		if err != nil {
 			return nil, none, err
 		}

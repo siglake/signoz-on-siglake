@@ -288,7 +288,7 @@ func (j *joining) traces(ctx context.Context, source Source, options sqlgen.Filt
 join (select trace_id as of_trace, count(*) as total from %[3]s where trace_id in (select trace_id from %[4]s) group by trace_id) s on r.trace_id = s.of_trace
 where parent_span_id is null group by %[5]s`, strings.Join(j.parts, ", "), strings.Join(selects, ", "), j.all(), matched, strings.Join(groups, ", "))
 	if j.operator.Having != nil && j.operator.Having.Expression != "" {
-		having, err := querybuilder.NewHavingExpressionRewriter().RewriteForTraces(j.operator.Having.Expression, j.operator.Aggregations)
+		having, err := sqlgen.Having(querybuilder.NewHavingExpressionRewriter().RewriteForTraces(j.operator.Having.Expression, j.operator.Aggregations))
 		if err != nil {
 			return nil, err
 		}
