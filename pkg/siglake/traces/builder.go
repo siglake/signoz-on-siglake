@@ -85,7 +85,7 @@ func (b *Builder) BuildAmong(ctx context.Context, orgID valuer.UUID, start, end 
 		whole = len(query.SelectFields) == 0
 		query = tracesstatementbuilder.ExpandSelectFields(query)
 	}
-	keys, warnings, err := b.keys(ctx, orgID, start, end, tracesstatementbuilder.KeySelectors(query))
+	keys, warnings, err := b.keys(ctx, orgID, start, end, tracesstatementbuilder.KeySelectors(query, requestType))
 	if err != nil {
 		return nil, err
 	}

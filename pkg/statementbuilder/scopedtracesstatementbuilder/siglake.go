@@ -78,6 +78,9 @@ type scoped struct {
 
 // keysWithin is fetchKeys for a question about the spans from start to end, in nanoseconds.
 func (b *inSiglake) keysWithin(ctx context.Context, orgID valuer.UUID, start, end uint64, selectors []*telemetrytypes.FieldKeySelector) (keys map[string][]*telemetrytypes.TelemetryFieldKey, warnings []string, err error) {
+	for _, selector := range selectors { // a part of a name would do for SigNoz, which then looks for the whole one among them
+		selector.SelectorMatchType = telemetrytypes.FieldSelectorMatchTypeExact
+	}
 	for _, key := range b.resolverFieldKeys() {
 		selectors = append(selectors, &telemetrytypes.FieldKeySelector{Name: key.Name, Signal: key.Signal, FieldContext: key.FieldContext, SelectorMatchType: telemetrytypes.FieldSelectorMatchTypeExact})
 	}

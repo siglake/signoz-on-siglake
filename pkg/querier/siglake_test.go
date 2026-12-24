@@ -167,8 +167,7 @@ func (m *moved) Ask(_ context.Context, sql string) (driver.Rows, error) {
 		<-m.goOn
 		return &table{rows: [][]any{{0, 1, "way"}}}, nil
 	}
-	// The word of an aggregation is taken for a name as well, and one that is not known is waited for.
-	return &table{rows: [][]any{{0, 0, "way"}, {0, 0, "count"}}}, nil
+	return &table{rows: [][]any{{0, 0, "way"}}}, nil
 }
 
 type movedConn struct {

@@ -83,3 +83,17 @@ func TestSearchOfTooMany(t *testing.T) {
 		require.NoError(t, err)
 	}
 }
+
+// Neither the words of functions nor an order by an aggregation are names that logs have.
+func TestSelectorsAreOfFields(t *testing.T) {
+	query := qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]{Aggregations: []qbtypes.LogAggregation{{Expression: "count()"}, {Expression: "sum(bytes)", Alias: "all"}}, Filter: &qbtypes.Filter{Expression: "k = 'x'"}}
+	for _, name := range []string{"count()", "all", "way"} {
+		query.Order = append(query.Order, qbtypes.OrderBy{Key: qbtypes.OrderByKey{TelemetryFieldKey: telemetrytypes.TelemetryFieldKey{Name: name}}})
+	}
+	var names []string
+	for _, selector := range selectors(query) {
+		assert.Equal(t, telemetrytypes.FieldSelectorMatchTypeExact, selector.SelectorMatchType)
+		names = append(names, selector.Name)
+	}
+	assert.Equal(t, []string{"bytes", "k", "way"}, names)
+}

@@ -41,6 +41,9 @@ func (b *builder) Build(
 	variables map[string]qbtypes.VariableItem,
 ) (*qbtypes.Statement, error) {
 	start, end = querybuilder.ToNanoSecs(start), querybuilder.ToNanoSecs(end)
+	if requestType == qbtypes.RequestTypeRaw || requestType == qbtypes.RequestTypeRawStream {
+		query.Aggregations = nil // a list has none, and is ordered by fields
+	}
 	keys, warnings, err := sqlgen.Keys(ctx, b.metadata, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, sqlgen.Within(selectors(query), start, end)))
 	if err != nil {
 		return nil, err
@@ -84,7 +87,7 @@ func (b *builder) Build(
 func selectors(query qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]) []*telemetrytypes.FieldKeySelector {
 	var out []*telemetrytypes.FieldKeySelector
 	for _, aggregation := range query.Aggregations {
-		out = append(out, querybuilder.QueryStringToKeysSelectors(aggregation.Expression)...)
+		out = append(out, querybuilder.AggregationSelectors(aggregation.Expression)...)
 	}
 	if query.Filter != nil && query.Filter.Expression != "" {
 		out = append(out, querybuilder.QueryStringToKeysSelectors(query.Filter.Expression)...)
@@ -98,8 +101,10 @@ func selectors(query qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]) []*telem
 	for _, field := range query.SelectFields {
 		add(field)
 	}
-	for _, order := range query.Order {
-		add(order.Key.TelemetryFieldKey)
+	for _, order := range query.ResolvedOrder() {
+		if !order.IsAggregation {
+			add(order.Key.TelemetryFieldKey)
+		}
 	}
 	for _, selector := range out {
 		selector.Signal = telemetrytypes.SignalLogs

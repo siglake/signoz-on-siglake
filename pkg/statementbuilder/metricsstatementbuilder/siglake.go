@@ -14,8 +14,16 @@ import (
 
 // What pkg/siglake shares with the statement builder here: what is done to a question before any SQL is written.
 
-// KeySelectors are the names that a question uses, for each of the names that its metric goes by.
+// KeySelectors are the names of labels that a question uses, for each of the names that its metric goes by. An order by the
+// aggregation has none.
 func KeySelectors(ctx context.Context, orgID valuer.UUID, fl flagger.Flagger, query qbtypes.QueryBuilderQuery[qbtypes.MetricAggregation], metricNames []string) []*telemetrytypes.FieldKeySelector {
+	var orders []qbtypes.OrderBy
+	for _, order := range query.ResolvedOrder() {
+		if !order.IsAggregation {
+			orders = append(orders, order.OrderBy)
+		}
+	}
+	query.Order = orders
 	return expandSelectorsForMetricNames(querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, fl, GetKeySelectors(query)), metricNames)
 }
 
