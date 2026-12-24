@@ -218,6 +218,20 @@ def test_bodies_not_looked_in_are_told_of_in_a_preview():
     assert held({}, said("key `a` not found"), said("key `b` not found", told), path).differences
 
 
+def test_a_parent_that_was_not_sent_has_a_childs_time():
+    def trace(at, long, first=1):
+        children = [{"span_id": "b", "parent_span_id": "a", "name": "x", "time_unix": first, "duration_nano": 5}, {"span_id": "c", "parent_span_id": "a", "name": "y", "time_unix": 2, "duration_nano": 3}]
+        return {"data": {"spans": [{"span_id": "a", "parent_span_id": "", "name": "Missing Span", "time_unix": at, "duration_nano": long}, *children]}}
+
+    path = "/api/v4/traces/1/waterfall"
+    assert held({}, trace(1, 5), trace(2, 3), path).allowed == {"missing parent": 1}
+    assert not held({}, trace(1, 5), trace(2, 3), path).differences
+    assert not held({}, trace(1, 5), trace(1, 5), path).allowed
+    assert held({}, trace(1, 5), trace(1, 3), path).differences
+    assert held({}, trace(1, 5), trace(7, 3), path).differences
+    assert held({}, trace(1, 5), trace(2, 3, first=7), path).differences
+
+
 def test_a_list_cut_at_its_limit():
     def keys(complete, *names):
         return {"data": {"complete": complete, "keys": {n: [{"name": n}] for n in names}}}

@@ -28,6 +28,8 @@ right answers may differ; each is named, and counted by whoever keeps the report
   level       the spans of one level of a flame graph in another order, in stock any by the run
   one of a group  what a group of pods, nodes or hosts is said to be beside its group's own names is one member's: of those
               whose newest point is of one time each store takes another
+  missing parent  a span that was named as a parent and not sent is shown with the time and length of one of its children, in
+              stock any by the run
   evaluated   when a rule was looked at: each server looks at its rules at times of its own, writes the last such time into
               the labels of an alert of no data, and makes the alert's fingerprint of its labels
 """
@@ -426,6 +428,28 @@ def _unread(held: Comparison, body: Any) -> Any:
     return body | {"data": body["data"] | {"warning": body["data"]["warning"] | {"warnings": kept}}}
 
 
+def _missing(held: Comparison, stock: Any, other: Any) -> Any:
+    """The fork's waterfall with a parent that was not sent as stock shows it, where each shows one of its children's times."""
+    try:
+        here, there = stock["data"]["spans"], other["data"]["spans"]
+    except (KeyError, TypeError):
+        return other
+    if not here or not there or not all(isinstance(span, dict) for span in here + there):
+        return other
+
+    def when(span):
+        return {key: span.get(key) for key in ("time_unix", "duration_nano")}
+
+    spans = list(there)
+    for i, (a, b) in enumerate(zip(here, there)):
+        if a.get("name") == b.get("name") == "Missing Span" and when(a) != when(b):
+            children = [when(span) for span in there if span.get("parent_span_id") == b.get("span_id")]
+            if when(a) in children and when(b) in children:
+                spans[i] = b | when(a)
+                held.allowed["missing parent"] += 1
+    return other | {"data": other["data"] | {"spans": spans}}
+
+
 def compare(path: str, request: Any, stock: tuple[int, Any], other: tuple[int, Any], asks: bool = True, known: dict[str, str] | None = None) -> Comparison:
     """Each answer is its status and its body, read as JSON where it is JSON."""
     held = Comparison(request, path, asks, known)
@@ -439,5 +463,5 @@ def compare(path: str, request: Any, stock: tuple[int, Any], other: tuple[int, A
     elif re.match(r"/api/v1/traces/[0-9a-f]+(\?|$)", path):
         held.values("", _tags(stock[1]), _tags(other[1]))
     else:
-        held.values("", stock[1], _unread(held, other[1]))
+        held.values("", stock[1], _missing(held, stock[1], _unread(held, other[1])))
     return held
