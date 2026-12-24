@@ -77,14 +77,14 @@ type scoped struct {
 }
 
 // keysWithin is fetchKeys for a question about the spans from start to end, in nanoseconds.
-func (b *inSiglake) keysWithin(ctx context.Context, orgID valuer.UUID, start, end uint64, selectors []*telemetrytypes.FieldKeySelector) (keys map[string][]*telemetrytypes.TelemetryFieldKey, warnings []string, err error) {
+func (b *inSiglake) keysWithin(ctx context.Context, orgID valuer.UUID, start, end uint64, selectors []*telemetrytypes.FieldKeySelector, filter string) (keys map[string][]*telemetrytypes.TelemetryFieldKey, warnings []string, err error) {
 	for _, selector := range selectors { // a part of a name would do for SigNoz, which then looks for the whole one among them
 		selector.SelectorMatchType = telemetrytypes.FieldSelectorMatchTypeExact
 	}
 	for _, key := range b.resolverFieldKeys() {
 		selectors = append(selectors, &telemetrytypes.FieldKeySelector{Name: key.Name, Signal: key.Signal, FieldContext: key.FieldContext, SelectorMatchType: telemetrytypes.FieldSelectorMatchTypeExact})
 	}
-	return sqlgen.Keys(ctx, b.metadataStore, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.fl, sqlgen.Within(selectors, start, end)))
+	return sqlgen.Keys(ctx, b.metadataStore, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.fl, sqlgen.Within(selectors, start, end)), filter)
 }
 
 func (b *inSiglake) scoped(ctx context.Context, orgID valuer.UUID, start, end uint64, query traceQuery, variables map[string]qbtypes.VariableItem) (*scoped, error) {
@@ -93,7 +93,7 @@ func (b *inSiglake) scoped(ctx context.Context, orgID valuer.UUID, start, end ui
 	if query.Filter != nil {
 		filter = query.Filter.Expression
 	}
-	keys, warnings, err := b.keysWithin(ctx, orgID, start, end, append(spanFilterSelectors(filter), groupBySelectors(query.GroupBy)...))
+	keys, warnings, err := b.keysWithin(ctx, orgID, start, end, append(spanFilterSelectors(filter), groupBySelectors(query.GroupBy)...), filter)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +308,7 @@ func (b *inSiglake) ofSpans(ctx context.Context, orgID valuer.UUID, start, end u
 		return nil, err
 	}
 	options := s.options
-	if options.Keys, _, err = b.keysWithin(ctx, orgID, options.Query.StartNs, options.Query.EndNs, spanFilterSelectors(query.Filter.Expression)); err != nil {
+	if options.Keys, _, err = b.keysWithin(ctx, orgID, options.Query.StartNs, options.Query.EndNs, spanFilterSelectors(query.Filter.Expression), query.Filter.Expression); err != nil {
 		return nil, err
 	}
 	options.Terms = sqlgen.ResourceTerms

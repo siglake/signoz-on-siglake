@@ -39,8 +39,8 @@ type joining struct {
 	warnings []string
 }
 
-func (j *joining) keysOf(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
-	keys, warnings, err := j.keys(ctx, j.orgID, j.start, j.end, selectors)
+func (j *joining) keysOf(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector, conditions []string) (map[string][]*telemetrytypes.TelemetryFieldKey, error) {
+	keys, warnings, err := j.keys(ctx, j.orgID, j.start, j.end, selectors, conditions...)
 	if len(warnings) > 0 {
 		j.warnings = warnings
 	}
@@ -77,7 +77,7 @@ func (o operators) Build(ctx context.Context, orgID valuer.UUID, start, end uint
 	if whole {
 		query.SelectFields = tracesstatementbuilder.ExpandSelectFields(qbtypes.QueryBuilderQuery[qbtypes.TraceAggregation]{}).SelectFields
 	}
-	keys, err := j.keysOf(ctx, operator.KeySelectors(requestType))
+	keys, err := j.keysOf(ctx, operator.KeySelectors(requestType), conditions(expression(query.Filter), query.Aggregations))
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +182,7 @@ func (j *joining) query(ctx context.Context, name string) (string, error) {
 	if !ok {
 		return "", errors.NewInvalidInputf(errors.CodeInvalidInput, "query %s not found", name)
 	}
-	keys, err := j.keysOf(ctx, tracesstatementbuilder.KeySelectors(*query, qbtypes.RequestTypeRaw))
+	keys, err := j.keysOf(ctx, tracesstatementbuilder.KeySelectors(*query, qbtypes.RequestTypeRaw), conditions(expression(query.Filter), nil))
 	if err != nil {
 		return "", err
 	}

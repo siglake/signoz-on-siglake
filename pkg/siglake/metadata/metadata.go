@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -120,20 +121,20 @@ func here(source telemetrytypes.Source) error {
 }
 
 func (m *metadata) GetKeysMulti(ctx context.Context, _ valuer.UUID, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, bool, error) {
-	keys, complete, whole, err := m.keysOf(ctx, selectors)
+	keys, complete, whole, err := m.keysOf(ctx, selectors, nil)
 	return keys, complete && whole, err
 }
 
 var _ sqlgen.Names = (*metadata)(nil)
 
-func (m *metadata) KeysOf(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) (map[string][]*telemetrytypes.TelemetryFieldKey, bool, error) {
-	keys, _, whole, err := m.keysOf(ctx, selectors)
+func (m *metadata) KeysOf(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector, filtered []string) (map[string][]*telemetrytypes.TelemetryFieldKey, bool, error) {
+	keys, _, whole, err := m.keysOf(ctx, selectors, filtered)
 	return keys, whole, err
 }
 
 // keysOf gives the keys that are selected, and tells whether there are no more than those, and whether all records of the time
-// that is asked about were read for names.
-func (m *metadata) keysOf(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) (found map[string][]*telemetrytypes.TelemetryFieldKey, complete, whole bool, err error) {
+// that is asked about were read for names, as KeysOf does.
+func (m *metadata) keysOf(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector, filtered []string) (found map[string][]*telemetrytypes.TelemetryFieldKey, complete, whole bool, err error) {
 	bySignal := map[telemetrytypes.Signal][]*telemetrytypes.FieldKeySelector{}
 	for _, selector := range selectors {
 		if err := here(selector.Source); err != nil {
@@ -156,14 +157,14 @@ func (m *metadata) keysOf(ctx context.Context, selectors []*telemetrytypes.Field
 		complete, whole = complete && allGiven, whole && allRead
 	}
 	if wanted := bySignal[telemetrytypes.SignalLogs]; len(wanted) > 0 {
-		keys, allGiven, allRead, err := m.logs.keys(ctx, wanted)
+		keys, allGiven, allRead, err := m.logs.keys(ctx, wanted, filtered)
 		if err != nil {
 			return nil, false, false, err
 		}
 		take(keys, allGiven, allRead)
 	}
 	if wanted := bySignal[telemetrytypes.SignalTraces]; len(wanted) > 0 {
-		keys, allGiven, allRead, err := m.traces.keys(ctx, wanted)
+		keys, allGiven, allRead, err := m.traces.keys(ctx, wanted, filtered)
 		if err != nil {
 			return nil, false, false, err
 		}
@@ -184,7 +185,7 @@ const (
 	scope    sqlgen.Attributes = "scope_attributes"
 )
 
-func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector) (keys []*telemetrytypes.TelemetryFieldKey, complete, whole bool, err error) {
+func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKeySelector, filtered []string) (keys []*telemetrytypes.TelemetryFieldKey, complete, whole bool, err error) {
 	var names []string
 	for _, selector := range selectors {
 		if selector.SelectorMatchType == telemetrytypes.FieldSelectorMatchTypeExact && selector.Name != "" {
@@ -194,6 +195,9 @@ func (r *records) keys(ctx context.Context, selectors []*telemetrytypes.FieldKey
 	known, whole, err := r.named(ctx, names, r.isStatic, startOf(selectors))
 	if err != nil {
 		return nil, false, false, err
+	}
+	if len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool { return !r.isStatic(name) || slices.Contains(filtered, name) }) {
+		whole = true
 	}
 	limit := 0
 	for _, selector := range selectors {

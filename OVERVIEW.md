@@ -399,11 +399,11 @@ lists had none:
   for the reading, up to 20 s or half of the time it has, and then goes on with that warning. An answer with the warning
   is not kept in SigNoz's result cache: who asks again has what was read since. The 20 s are for each time that names
   are looked up, twice for the list of services, and do not count the wait for the first reading after the server's
-  start, that of the last day. A question that has only names of columns does not wait and has no warning: an attribute
-  that is named like a column is passed over in it, where only records that are not read yet have it. Of ten questions
-  over records that had ended more than a day before, one had as many rows and names as on stock before, and all ten
-  after. The first question that needs an older name waited 6.2 s over a day of 100 million log records, and the first
-  list of services 3.7 s over 48 million spans.
+  start, that of the last day. A question that has only names of columns does not wait. An older record can have an
+  attribute that is named like a column, and a filter on that name is one on both, so an answer with such a filter has
+  the warning until those records are read. Of ten questions over records that had ended more than a day before, one had
+  as many rows and names as on stock before, and all ten after. The first question that needs an older name waited 6.2 s
+  over a day of 100 million log records, and the first list of services 3.7 s over 48 million spans.
 - **Spans that take long.** A span carries the time at which it began, and is sent when it has ended. The fork looked
   for new operations by that time, so a service whose only span was a job of half an hour was missing from the list of
   services until the server was started again, and nothing said so. Now spans are read by when they ended. The test for

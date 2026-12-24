@@ -45,8 +45,8 @@ type query = qbtypes.QueryBuilderQuery[qbtypes.TraceAggregation]
 
 // keys are what the names are that a question about the spans from start to end, in nanoseconds, has, and what is to be said
 // beside its answer.
-func (b *Builder) keys(ctx context.Context, orgID valuer.UUID, start, end uint64, selectors []*telemetrytypes.FieldKeySelector) (keys map[string][]*telemetrytypes.TelemetryFieldKey, warnings []string, err error) {
-	return sqlgen.Keys(ctx, b.metadata, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, sqlgen.Within(selectors, start, end)))
+func (b *Builder) keys(ctx context.Context, orgID valuer.UUID, start, end uint64, selectors []*telemetrytypes.FieldKeySelector, conditions ...string) (keys map[string][]*telemetrytypes.TelemetryFieldKey, warnings []string, err error) {
+	return sqlgen.Keys(ctx, b.metadata, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, sqlgen.Within(selectors, start, end)), conditions...)
 }
 
 func (b *Builder) info(ctx context.Context, orgID valuer.UUID, start, end uint64) qbtypes.QueryInfo {
@@ -73,6 +73,14 @@ func expression(filter *qbtypes.Filter) string {
 	return filter.Expression
 }
 
+func conditions(filter string, aggregations []qbtypes.TraceAggregation) []string {
+	expressions := make([]string, len(aggregations))
+	for i, aggregation := range aggregations {
+		expressions[i] = aggregation.Expression
+	}
+	return sqlgen.Conditions(filter, expressions...)
+}
+
 func (b *Builder) Build(ctx context.Context, orgID valuer.UUID, start, end uint64, requestType qbtypes.RequestType, query query, variables map[string]qbtypes.VariableItem) (*qbtypes.Statement, error) {
 	return b.BuildAmong(ctx, orgID, start, end, requestType, query, variables)
 }
@@ -85,7 +93,7 @@ func (b *Builder) BuildAmong(ctx context.Context, orgID valuer.UUID, start, end 
 		whole = len(query.SelectFields) == 0
 		query = tracesstatementbuilder.ExpandSelectFields(query)
 	}
-	keys, warnings, err := b.keys(ctx, orgID, start, end, tracesstatementbuilder.KeySelectors(query, requestType))
+	keys, warnings, err := b.keys(ctx, orgID, start, end, tracesstatementbuilder.KeySelectors(query, requestType), conditions(expression(query.Filter), query.Aggregations)...)
 	if err != nil {
 		return nil, err
 	}

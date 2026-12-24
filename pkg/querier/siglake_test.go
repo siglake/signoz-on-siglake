@@ -289,7 +289,7 @@ func TestAnswersThatSayWhatIsUnreadAreNotKept(t *testing.T) {
 			}
 			close(siglake.goOn)
 			require.Eventually(t, func() bool {
-				_, whole, err := names.(sqlgen.Names).KeysOf(t.Context(), []*telemetrytypes.FieldKeySelector{{Name: "way", Signal: telemetrytypes.SignalLogs, SelectorMatchType: telemetrytypes.FieldSelectorMatchTypeExact, StartUnixMilli: start.UnixMilli()}})
+				_, whole, err := names.(sqlgen.Names).KeysOf(t.Context(), []*telemetrytypes.FieldKeySelector{{Name: "way", Signal: telemetrytypes.SignalLogs, SelectorMatchType: telemetrytypes.FieldSelectorMatchTypeExact, StartUnixMilli: start.UnixMilli()}}, nil)
 				return whole && err == nil
 			}, 5*time.Second, time.Millisecond)
 			found, unread := ask(start)

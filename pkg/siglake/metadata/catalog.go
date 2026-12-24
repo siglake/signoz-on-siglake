@@ -55,7 +55,7 @@ func dataType(name string) telemetrytypes.FieldDataType {
 // named gives the attributes that were found, for a question about records since a time that has these names, or one for every
 // name where there are none. Whole tells whether all of those records were read for names: a name that is known may have had
 // another type before, or been the resource's. It waits for that only while there is a name that is not known and is not a
-// column's, which static tells, and not for as long as it may take. Where all are columns it is whole as it is.
+// column's, which static tells, and not for as long as it may take.
 //
 // All names are read and not these alone: no index tells of a name whether a record has it, and to look for one through a day
 // takes longer than to read what names there are, which is done once.
@@ -71,7 +71,7 @@ func (c *catalog) named(ctx context.Context, names []string, static func(string)
 		}
 		return !slices.ContainsFunc(names, func(name string) bool { return !has[name] })
 	})
-	return known, whole || len(names) == 0, err
+	return known, whole, err
 }
 
 func (c *catalog) read(ctx context.Context, from, until time.Time, into map[attribute]bool) error {

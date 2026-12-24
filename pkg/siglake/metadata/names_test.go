@@ -186,29 +186,34 @@ func TestNamesThatOnlyOlderRecordsHave(t *testing.T) {
 	})
 }
 
-// A question whose names are known, or are of columns, is answered before the older records are read for names, and says so
-// where that may matter.
+// A question whose names are known, or are columns', is answered before the older records are read for names, and says so where
+// that may matter.
 func TestAnswersSayWhatIsUnread(t *testing.T) {
 	now, ctx, settings, fl := time.Now(), context.Background(), instrumentationtest.New().ToProviderSettings(), flaggertest.New(t)
 	held := &heldLogs{logs: []sent{{now.Add(-time.Hour), 0, 0, "way"}}, keeping: store.Keeping{TTL: time.Minute, Lookback: 24 * time.Hour}, goOn: make(chan struct{})}
 	m := New(settings, held, fl).(*metadata)
 	require.Eventually(t, func() bool { return m.logs.Covers(now) }, 5*time.Second, time.Millisecond)
-	ask := func(hours int, filter string) []string {
+	ask := func(hours int, filter string, shown ...string) []string {
+		var fields []telemetrytypes.TelemetryFieldKey
+		for _, name := range shown {
+			fields = append(fields, telemetrytypes.TelemetryFieldKey{Name: name})
+		}
 		statement, err := logs.NewStatementBuilder(settings, held, m, fl, 0).Build(ctx, valuer.UUID{}, uint64(now.Add(-time.Duration(hours)*time.Hour).UnixMilli()), uint64(now.UnixMilli()), qbtypes.RequestTypeRaw,
-			qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]{Signal: telemetrytypes.SignalLogs, Limit: 10, Filter: &qbtypes.Filter{Expression: filter}}, nil)
+			qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]{Signal: telemetrytypes.SignalLogs, Limit: 10, SelectFields: fields, Filter: &qbtypes.Filter{Expression: filter}}, nil)
 		require.NoError(t, err)
 		return statement.Warnings
 	}
 	begun := time.Now()
 	assert.Empty(t, ask(1, "way = 'in'"))
-	assert.Empty(t, ask(720, "severity_text = 'ERROR'"))
+	assert.Empty(t, ask(720, "", "body", "severity_text"), "every record has these")
+	assert.Equal(t, []string{sqlgen.OlderUnread}, ask(720, "severity_text = 'ERROR'"), "an older one may have an attribute of the name")
 	assert.Equal(t, []string{sqlgen.OlderUnread}, ask(720, "way = 'in' AND severity_text = 'ERROR'"))
 	_, whole, err := m.GetKeysMulti(ctx, valuer.UUID{}, []*telemetrytypes.FieldKeySelector{{Name: "way", Signal: telemetrytypes.SignalLogs, SelectorMatchType: telemetrytypes.FieldSelectorMatchTypeExact, StartUnixMilli: now.Add(-720 * time.Hour).UnixMilli()}})
 	require.NoError(t, err)
 	assert.False(t, whole)
 	assert.Less(t, time.Since(begun), 5*time.Second)
 	close(held.goOn)
-	assert.Eventually(t, func() bool { return len(ask(720, "way = 'in'")) == 0 }, 5*time.Second, time.Millisecond)
+	assert.Eventually(t, func() bool { return len(ask(720, "way = 'in' AND severity_text = 'ERROR'")) == 0 }, 5*time.Second, time.Millisecond)
 }
 
 // whose keeps what it is asked for the names of.

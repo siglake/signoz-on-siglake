@@ -44,7 +44,7 @@ func (b *builder) Build(
 	if requestType == qbtypes.RequestTypeRaw || requestType == qbtypes.RequestTypeRawStream {
 		query.Aggregations = nil // a list has none, and is ordered by fields
 	}
-	keys, warnings, err := sqlgen.Keys(ctx, b.metadata, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, sqlgen.Within(selectors(query), start, end)))
+	keys, warnings, err := sqlgen.Keys(ctx, b.metadata, orgID, querybuilder.ExpandKeySelectorsForFamilies(ctx, orgID, b.flagger, sqlgen.Within(selectors(query), start, end)), conditions(query)...)
 	if err != nil {
 		return nil, err
 	}
@@ -82,6 +82,17 @@ func (b *builder) Build(
 	}
 	statement.Warnings = append(statement.Warnings, warnings...)
 	return statement, nil
+}
+
+func conditions(query qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]) []string {
+	filter, aggregations := "", make([]string, len(query.Aggregations))
+	if query.Filter != nil {
+		filter = query.Filter.Expression
+	}
+	for i, aggregation := range query.Aggregations {
+		aggregations[i] = aggregation.Expression
+	}
+	return sqlgen.Conditions(filter, aggregations...)
 }
 
 func selectors(query qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]) []*telemetrytypes.FieldKeySelector {

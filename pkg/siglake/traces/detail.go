@@ -479,7 +479,7 @@ func (d detail) SearchTraceSpans(ctx context.Context, orgID valuer.UUID, traceID
 		selector.Signal = telemetrytypes.SignalTraces
 		selector.SelectorMatchType = telemetrytypes.FieldSelectorMatchTypeExact
 	}
-	keys, warnings, err := d.keys(ctx, orgID, uint64(bounds.Start.UnixNano()), uint64(bounds.End.UnixNano())+1, selectors)
+	keys, warnings, err := d.keys(ctx, orgID, uint64(bounds.Start.UnixNano()), uint64(bounds.End.UnixNano())+1, selectors, query)
 	if err != nil {
 		return nil, failed(err, "field keys")
 	}
