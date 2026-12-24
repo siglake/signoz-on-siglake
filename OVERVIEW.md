@@ -52,8 +52,8 @@ in SigNoz.
 - **What cannot be answered is refused.** The API says 501 with the code `siglake_unsupported` and a sentence that gives
   the reason. It does not answer such a question with nothing or with something near it. A question that fails in
   Siglake gives an error too. Four cases are known in which something can be missing without an error. See "Known gaps".
-- **Of SigNoz's files 29 are changed**, by 248 lines added and 27 removed, besides a paragraph at the top of
-  `README.md`. The rest is new: about 17,500 lines under `pkg/`, 2,200 of them tests, and 4,300 of tests, comparison and
+- **Of SigNoz's files 30 are changed**, by 254 lines added and 27 removed, besides a paragraph at the top of
+  `README.md`. The rest is new: about 17,700 lines under `pkg/`, 2,400 of them tests, and 4,300 of tests, comparison and
   timing under `tests/`. Nothing under `ee/`, `cmd/enterprise/` or `frontend/` is changed. The fork builds SigNoz's
   community edition, which keeps its own settings in SQLite.
 - **The licence files are SigNoz's, unchanged.** All that this fork adds is outside `ee/` and `cmd/enterprise/`, and so
@@ -235,19 +235,23 @@ ids, the order of rows that tie, the last bits of a sum, a percentile within 1.1
 Every suite was run on the last code that this page describes, against the pre-release build of Siglake 1.0.2, and the
 counts are of one run. In it the fork reads names in all records, however old (`keys_lookback` 0), and anew for every
 question, since each test has records of its own. The suite `siglakenames` is the exception: its server keeps names, as
-the fork does unless told otherwise.
+the fork does unless told otherwise, and it asks through SigNoz's result cache, as the pages do. SigNoz's own tests
+mostly ask to be answered without that cache.
 
 | calls | of SigNoz's own tests | of the tests that the fork adds | together |
 |---|--:|--:|--:|
-| that ask for telemetry, compared | 4,070 | 804 | 4,874 |
-| equal | 3,801 | 742 | 4,543 |
-| of the equal ones, empty on both | 247 | 98 | 345 |
+| that ask for telemetry, compared | 4,071 | 795 | 4,866 |
+| equal | 3,804 | 736 | 4,540 |
+| of the equal ones, empty on both | 248 | 98 | 346 |
 | refused by the fork, with the typed error | 237 | 46 | 283 |
-| different | 32 | 16 | 48 |
+| different | 30 | 13 | 43 |
 
 59 more calls are of tests that write rows which no OTLP sender could have caused, and are left out. To see what the
 comparison itself gets wrong, stock was compared with a second stock in the same way, on v0.156.0: 3,747 of 3,748
 answers were equal.
+
+The further runs told of here, with old records, on Siglake 1.0.1, with one of SigNoz's experimental switches and in the
+browser, were made before the last change to the code. That change is to what SigNoz's result cache keeps.
 
 **With records that are two days old.** What the fork forgets when it looks for names in the last 24 hours only, which
 is what it does unless told otherwise, could not show in these runs. So the suites were run once more with every record
@@ -280,18 +284,19 @@ asked for no record has the name. Before old names were looked for, 60 of 93 cal
 | 5 | the sum or rate of a span's point in time: stock says 500, the fork 400 |
 | 4 | funnels that nobody completes: stock says 500, since its rate is not a number; the fork answers with nothing in that place |
 | 4 | funnels without steps: 500 on both, in other words |
-| 3 | how long an alert stayed on average, by 15 seconds: in these tests a rule is looked at every 15 seconds, by each server at moments of its own |
 | 3 | an experimental switch that keeps span attributes as JSON, which the fork does not follow |
 | 3 | one metric stored under two names, behind an experimental switch: a fault in Siglake's reader, 500 |
-| 2 | whether a counter only rises, where its records disagree: the fork says what the newest does, as SigNoz's own test asks. Stock does so in some runs |
-| 2 | the page of usage. Stock's is empty, since the table that it reads is not filled, where the fork counts spans by whole hours |
+| 1 | how long an alert stayed on average, by 15 seconds: in these tests a rule is looked at every 15 seconds, by each server at moments of its own |
+| 1 | the order of the rows of a query in ClickHouse SQL that asks for none: the fork gives the earliest first |
 | 1 | a label with a backslash in it: the fork gives what SigNoz's own test asks for |
-| 1 | the value in one alert on AI traces, 495 on stock and 435 here. Stock's statement does not order its points, and in repeated runs its value changed |
+| 1 | the value in one alert on AI traces, 480 on stock and 420 here. Stock's statement does not order its points, and in repeated runs its value changed |
 | 1 | a message that names the user it refuses by the server's own id |
 
-Two more differences are known, which earlier runs showed and this one did not: the order of rows of a query in
-ClickHouse SQL that asks for none, and the minute at which an alert's series of triggers begins, which can be the next
-one, since the two servers look at a rule at moments of their own.
+Three more differences are known, which earlier runs showed and this one did not. Whether a counter only rises, where
+its records disagree: the fork says what the newest does, as SigNoz's own test asks, and stock does so in some runs. The
+page of usage: stock's is empty, since the table that it reads is not filled, where the fork counts spans by whole
+hours. And the minute at which an alert's series of triggers begins, which can be the next one, since the two servers
+look at a rule at moments of their own.
 
 **On the released Siglake 1.0.1**, which can be had today, every suite was run once with the code of the fork as it was
 before it read ClickHouse SQL and looked for the names of older and late records. The same code was run on both. The
@@ -306,9 +311,9 @@ counts are of both kinds of tests:
 
 The same 268 calls are refused. 41 of the different ones are the same in both, the fault with one metric under two names
 among them. The other five and one depend on the run and not on the release: how long alerts stayed, when one began, the
-value in another, and what stock says of a counter whose records disagree. With the last code three suites were run on
-1.0.1: the fork's own two, without the alerts, and SigNoz's for AI traces. Of 787 calls 730 were equal, 46 refused and
-11 different, and the same 11 differ on the pre-release build. No speed on this page is of 1.0.1.
+value in another, and what stock says of a counter whose records disagree. Three suites were run on 1.0.1 again later:
+the fork's own two, without the alerts, and SigNoz's for AI traces. Of 787 calls 730 were equal, 46 refused and 11
+different, and the same 11 differ on the pre-release build. No speed on this page is of 1.0.1.
 
 The suite of one experimental switch of SigNoz's (`use_json_body`, off by default) is not in these figures. The fork does
 not follow the switch, and 25 of that suite's calls differ.
@@ -339,7 +344,7 @@ and the fork finds none. Why it passed among the others was not looked into.
 | gap | today | cause | where it closes |
 |---|---|---|---|
 | **Names that only late records have** | for up to an hour such a name can be missing from the menus, the list of metrics and the list of services, without a warning. A filter on it is answered with one. See below | a record says when it was made and not when it came | Siglake, on its list; then the fork |
-| **Names of older records, while those are read** | a question about a time longer ago than names are known for waits up to 20 s for a name that is not known, and is then answered with a warning that something may be missing. A list with no place for a warning gives an error, 504, that says to ask again. Alert rules, and the filters of the metrics explorer, the infrastructure pages and the pages of a service, show neither. See below | there is no table of names, they are read from the records | Siglake's own list of names, on its list; then the fork |
+| **Names of older records, while those are read** | a question about a time longer ago than names are known for waits up to 20 s for a name that is not known, and is then answered with a warning that something may be missing. The list of services, and others that would be wrong without a name and have no place for a warning, give an error, 504, that says to ask again. Menus of fields and of their values give what there is, with `complete: false`. Alert rules, the filters of the metrics explorer, the infrastructure pages and the pages of a service, and a trace's statistics, thread and skeleton show nothing of it. See below | there is no table of names, they are read from the records | Siglake's own list of names, on its list; then the fork |
 | **Menus that SigNoz's pages ask for without a time**: the search box of the explorers, the pickers of a metric | can lack what only older records have, without a warning. See below | stock has tables of all names and values. Here the records are read, from the last 24 hours on | `keys_lookback` sets how far back, 0 for all of it |
 | **ClickHouse SQL** in panels, dashboard variables and alert rules | two forms are translated: the values of a metric's labels, and the query that SigNoz's form for an alert on exceptions starts from. All else is refused by name; an alert rule when it is made | there is no ClickHouse | the fork, see below |
 | A variable's menu lacks series that are silent | a query for labels that says nothing of time looks back 24 hours, or to the start of the dashboard's range where that is earlier. Stock lists a series for as long as it keeps it | Siglake has no table of series: every point is read | `keys_lookback` sets it, 0 for no end. See below for what that costs |
@@ -366,17 +371,20 @@ more than about ten minutes after its own time is not among them. So the last da
 times `keys_ttl`), and within ten minutes (10 times) when an attribute, a metric's label or a service was asked for by
 its name, or a metric searched for, and not found. A reading that fails is tried again after a minute. Until then a name
 that only such records have is missing from the menus and lists, without a warning, and a filter on it looks among a
-record's own attributes only, with a warning. Who opens a list without searching for the name does not make it come
-sooner. Names in records that came more than a day late are found after the server's next start, by a question about
-their time. If each record had its time of arrival none of this would be needed. Siglake has none yet.
+record's own attributes only, with a warning. Where other records have the name too, as another type or as the
+resource's, there is no warning. SigNoz keeps the points of a chart in its result cache, for a week if
+`querier.cache_ttl` says nothing else, and such an answer among them: a chart that was asked for too early can be wrong
+about those records for as long. Who opens a list without searching for the name does not make it come sooner. Names in
+records that came more than a day late are found after the server's next start, by a question about their time. If each
+record had its time of arrival none of this would be needed. Siglake has none yet.
 
 **Menus without a time.** The search box of an explorer asks which names there are and which values one of them has, and
 the pickers of a metric ask which metrics there are. None of them says for what time. The fork answers with the names
 and metrics that it knows, which are those since a day before its server's start: what had stopped by then is missing.
 An explorer that is opened for an older time asks for its records too. That has the names of that time read, and when it
 is done the search box has them. The values are those of the last 24 hours, whatever time the page shows. Quick filters,
-dashboard variables and the infrastructure pages say a time and are not affected. `keys_lookback` sets the 24 hours, for
-the start and for each menu of values, which then reads as much.
+dashboard variables and the infrastructure pages say a time, and lack names of that time only while it is being read, as
+told next. `keys_lookback` sets the 24 hours, for the start and for each menu of values, which then reads as much.
 
 Two faults of this kind are mended. Both gave wrong answers and no error. A filter's answer had a warning, menus and
 lists had none:
@@ -384,12 +392,18 @@ lists had none:
 - **Names that only older records have.** The fork knew the names of the 24 hours before its start and those sent since.
   A question about an older time did not find a name that nothing has sent since: a filter on it gave no rows, its
   opposite gave all, and menus and lists were without it. Now each question says what time it is about, and the names of
-  that time are read, once for all who ask, in parts of a day and more, the latest first. A question whose names are all
-  known, or are of columns, is answered at once; where a name could have had another type in what is not read yet, a
-  warning says so. One with a name that is not known waits for the reading, up to 20 s or half of the time it has, and
-  then goes on with that warning. Of ten questions over records that had ended more than a day before, one had as many
-  rows and names as on stock before, and all ten after. The first question that needs an older name waited 6.2 s over a
-  day of 100 million log records, and the first list of services 3.7 s over 48 million spans.
+  that time are read, once for all who ask, the latest first: in parts of a day, longer ones where that is quick, and
+  down to an hour where a part was slow or failed. A question whose names are all known is answered at once; where a
+  name could have had another type in what is not read yet, a warning says so. One with a name that is not known waits
+  for the reading, up to 20 s or half of the time it has, and then goes on with that warning. The word of an
+  aggregation, such as `count`, is taken for a name here, so that a chart of logs or spans mostly waits. An answer with
+  the warning is not kept in SigNoz's result cache: who asks again has what was read since. The 20 s are for each time
+  that names are looked up, twice for the list of services, and do not count the wait for the first reading after the
+  server's start, that of the last day. A question that has only names of columns does not wait and has no warning: an
+  attribute that is named like a column is passed over in it, where only records that are not read yet have it. Of ten
+  questions over records that had ended more than a day before, one had as many rows and names as on stock before, and
+  all ten after. The first question that needs an older name waited 6.2 s over a day of 100 million log records, and the
+  first list of services 3.7 s over 48 million spans.
 - **Spans that take long.** A span carries the time at which it began, and is sent when it has ended. The fork looked
   for new operations by that time, so a service whose only span was a job of half an hour was missing from the list of
   services until the server was started again, and nothing said so. Now spans are read by when they ended. The test for
@@ -409,12 +423,12 @@ with `AS` that a column has as well, where ClickHouse takes the one that is give
 written as the empty text that ClickHouse gives.
 
 There are bounds, and what is over one is refused with an error that names it: 262,144 bytes in a statement, as in
-ClickHouse by default; 100 conditions, and 100 things selected, grouped or ordered by; 1,000 signs in a pattern of
-`LIKE`; and 10,000 rows in an answer about series, unless the statement has a smaller `LIMIT`. Patterns on metric names
-may come to 250 conditions in Siglake, since a metric can be stored under a shorter name than SigNoz gives it. The
-bounds are also there because the pre-release build of Siglake named above ends when a condition is too long a chain:
-400 conditions on a label, joined with `OR`, ended its reader, and 200 did not. The query builder's own filters have no
-such bound ("Known gaps").
+ClickHouse by default, and 4 MiB in the SQL that is written for it; 100 conditions, and 100 things selected, grouped or
+ordered by; 1,000 signs in a pattern of `LIKE`; and 10,000 rows in an answer about series, unless the statement has a
+smaller `LIMIT`. Patterns on metric names may come to 250 conditions in Siglake, since a metric can be stored under a
+shorter name than SigNoz gives it. The bounds are also there because the pre-release build of Siglake named above ends
+when a condition is too long a chain: 400 conditions on a label, joined with `OR`, ended its reader, and 200 did not.
+The query builder's own filters have no such bound ("Known gaps").
 
 Two more things to know. A query for exceptions that asks for no order has its rows in the order of time here, and in
 any order on stock, so an alert on the last value looks at the latest here. And a condition on the time keeps the

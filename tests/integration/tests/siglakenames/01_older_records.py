@@ -30,7 +30,8 @@ class Asks:
 
     def rows(self, signal: str, expression: str = "", kind: str = "raw", of: str = "builder_query", **more: Any) -> list:
         spec = {"name": "A", "signal": signal, "filter": {"expression": expression}, "limit": 100, "disabled": False, **more}
-        asked = {"schemaVersion": "v1", "start": self.start, "end": self.end, "requestType": kind, "noCache": True, "compositeQuery": {"queries": [{"type": of, "spec": spec}]}}
+        # As the pages ask, without `noCache`: an answer that is kept must not be one that lacks what is found a moment later.
+        asked = {"schemaVersion": "v1", "start": self.start, "end": self.end, "requestType": kind, "compositeQuery": {"queries": [{"type": of, "spec": spec}]}}
         [result] = self.data("POST", "/api/v5/query_range", json=asked)["data"]["results"]
         if kind in ("raw", "trace"):
             return result.get("rows") or []

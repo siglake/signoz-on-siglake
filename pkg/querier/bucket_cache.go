@@ -12,6 +12,7 @@ import (
 	"github.com/SigNoz/signoz/pkg/cache"
 	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/factory"
+	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	"github.com/SigNoz/signoz/pkg/types/cachetypes"
 	"github.com/SigNoz/signoz/pkg/types/metrictypes"
 	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
@@ -126,6 +127,11 @@ func (bc *bucketCache) GetMissRanges(
 
 // Put stores fresh query results in the cache.
 func (bc *bucketCache) Put(ctx context.Context, orgID valuer.UUID, q qbtypes.Query, step qbtypes.Step, fresh *qbtypes.Result) {
+	// One for which not all names were read is no answer to keep: asked again it may have more.
+	if slices.Contains(fresh.Warnings, sqlgen.OlderUnread) {
+		return
+	}
+
 	// Get query window
 	startMs, endMs := q.Window()
 

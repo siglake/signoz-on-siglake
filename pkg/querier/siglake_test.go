@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,9 +18,13 @@ import (
 
 	"github.com/SigNoz/signoz/pkg/errors"
 	"github.com/SigNoz/signoz/pkg/flagger/flaggertest"
+	"github.com/SigNoz/signoz/pkg/instrumentation/instrumentationtest"
+	"github.com/SigNoz/signoz/pkg/siglake/logs"
+	"github.com/SigNoz/signoz/pkg/siglake/metadata"
 	"github.com/SigNoz/signoz/pkg/siglake/sqlgen"
 	siglakestore "github.com/SigNoz/signoz/pkg/siglake/store"
 	qbtypes "github.com/SigNoz/signoz/pkg/types/querybuildertypes/querybuildertypesv5"
+	"github.com/SigNoz/signoz/pkg/types/telemetrytypes"
 	"github.com/SigNoz/signoz/pkg/valuer"
 )
 
@@ -123,4 +129,198 @@ func TestVariableValuesLookBack(t *testing.T) {
 			assert.Len(t, store.asked, 2)
 		})
 	}
+}
+
+// moved is a Siglake with two logs, a new one in which something is a text and an old one in which it was a number. What the
+// older records have it does not say before it may.
+type moved struct {
+	siglakestore.Store
+	old, recent time.Time
+	goOn        chan struct{}
+
+	mu     sync.Mutex
+	shared map[string]any
+	asked  int
+	// fails is how many questions fail before one is answered.
+	fails int
+}
+
+func (*moved) Table(name string) string { return "w." + name }
+func (*moved) Keeping() siglakestore.Keeping {
+	return siglakestore.Keeping{TTL: time.Minute, Lookback: 24 * time.Hour}
+}
+func (m *moved) ClickhouseDB() clickhouse.Conn { return movedConn{m: m} }
+func (m *moved) Shared(name string, make func() any) any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.shared[name] == nil {
+		m.shared[name] = make()
+	}
+	return m.shared[name]
+}
+
+func (m *moved) Ask(_ context.Context, sql string) (driver.Rows, error) {
+	if !strings.HasPrefix(sql, "select distinct 0 as s, 0 as m, k from (select unnest(map_keys(log_attributes))") {
+		return &table{}, nil
+	}
+	if strings.Contains(sql, "timestamp_ns < ") {
+		<-m.goOn
+		return &table{rows: [][]any{{0, 1, "way"}}}, nil
+	}
+	// The word of an aggregation is taken for a name as well, and one that is not known is waited for.
+	return &table{rows: [][]any{{0, 0, "way"}, {0, 0, "count"}}}, nil
+}
+
+type movedConn struct {
+	clickhouse.Conn
+	m *moved
+}
+
+var asksFrom = regexp.MustCompile(`timestamp_ns >= (\d+) and timestamp_ns < (\d+)`)
+
+func (c movedConn) Query(_ context.Context, sealed string, _ ...any) (driver.Rows, error) {
+	c.m.mu.Lock()
+	defer c.m.mu.Unlock()
+	c.m.asked++
+	if c.m.fails > 0 {
+		c.m.fails--
+		return nil, errors.NewInternalf(errors.CodeInternal, "not now")
+	}
+	sql, _, _ := sqlgen.Open(sealed)
+	during := asksFrom.FindStringSubmatch(sql)
+	if during == nil {
+		return nil, errors.NewInternalf(errors.CodeInternal, "of what time: %s", sql)
+	}
+	from, _ := strconv.ParseInt(during[1], 10, 64)
+	until, _ := strconv.ParseInt(during[2], 10, 64)
+	answer := &table{names: []string{"ts", "__result_0"}, types: []reflect.Type{reflect.TypeFor[time.Time](), reflect.TypeFor[float64]()}}
+	for looked, at := range map[string]time.Time{"log_attributes_int['way']": c.m.old, "log_attributes['way']": c.m.recent} {
+		if ns := at.UnixNano(); ns >= from && ns < until && strings.Contains(sql, looked) {
+			answer.rows = append(answer.rows, []any{at, 1.0})
+		}
+	}
+	return answer, nil
+}
+
+type table struct {
+	driver.Rows
+	names []string
+	types []reflect.Type
+	rows  [][]any
+	at    int
+}
+
+type columnOf struct {
+	driver.ColumnType
+	scans reflect.Type
+}
+
+func (c columnOf) ScanType() reflect.Type { return c.scans }
+
+func (t *table) Next() bool        { t.at++; return t.at <= len(t.rows) }
+func (*table) Close() error        { return nil }
+func (*table) Err() error          { return nil }
+func (t *table) Columns() []string { return t.names }
+func (t *table) ColumnTypes() []driver.ColumnType {
+	var types []driver.ColumnType
+	for _, scans := range t.types {
+		types = append(types, columnOf{scans: scans})
+	}
+	return types
+}
+func (t *table) Scan(into ...any) error {
+	for i, value := range t.rows[t.at-1] {
+		reflect.ValueOf(into[i]).Elem().Set(reflect.ValueOf(value))
+	}
+	return nil
+}
+
+// An answer that says that not all names were read is true for a moment only. It is not kept, in whichever way it was put
+// together, so that who asks again has the older records too; and what is whole is kept as ever.
+func TestAnswersThatSayWhatIsUnreadAreNotKept(t *testing.T) {
+	hour := time.Now().Truncate(time.Hour).Add(-time.Hour)
+	for name, c := range map[string]struct {
+		kept  time.Duration // what was asked about before
+		later time.Duration // by how much the start is after a whole step
+		fails int
+	}{
+		"NothingWasKept":                {},
+		"SomeWasKept":                   {kept: 12 * time.Hour},
+		"SomeWasKeptAndTwoPartsWereNot": {kept: 12 * time.Hour, later: 7 * time.Minute},
+		"SomeWasKeptAndThePartFailed":   {kept: 12 * time.Hour, fails: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			siglake := &moved{old: hour.Add(-50 * time.Hour), recent: hour.Add(-3 * time.Hour), goOn: make(chan struct{}), shared: map[string]any{}}
+			settings, fl := instrumentationtest.New().ToProviderSettings(), flaggertest.New(t)
+			names := metadata.New(settings, siglake, fl)
+			q := New(settings, siglake, names, nil, nil, nil, logs.NewStatementBuilder(settings, siglake, names, fl, 0), nil, nil, nil, nil, NewBucketCache(settings, createTestCache(t), cacheTTL, defaultFluxInterval), fl, 0, 0)
+			ask := func(start time.Time) (found int, unread bool) {
+				answer, err := q.QueryRange(t.Context(), valuer.UUID{}, &qbtypes.QueryRangeRequest{
+					Start: uint64(start.UnixMilli()), End: uint64(hour.UnixMilli()), RequestType: qbtypes.RequestTypeTimeSeries,
+					CompositeQuery: qbtypes.CompositeQuery{Queries: []qbtypes.QueryEnvelope{{Type: qbtypes.QueryTypeBuilder, Spec: qbtypes.QueryBuilderQuery[qbtypes.LogAggregation]{
+						Name: "A", Signal: telemetrytypes.SignalLogs, StepInterval: qbtypes.Step{Duration: time.Hour},
+						Filter: &qbtypes.Filter{Expression: "way = '3'"}, Aggregations: []qbtypes.LogAggregation{{Expression: "count()"}},
+					}}}},
+				})
+				require.NoError(t, err)
+				for _, of := range answer.Data.Results[0].(*qbtypes.TimeSeriesData).Aggregations {
+					for _, series := range of.Series {
+						found += len(series.Values)
+					}
+				}
+				if answer.Warning != nil {
+					for _, one := range answer.Warning.Warnings {
+						unread = unread || one.Message == sqlgen.OlderUnread
+					}
+				}
+				time.Sleep(10 * time.Millisecond) // as long as the cache takes to have it
+				return found, unread
+			}
+			if c.kept > 0 {
+				found, unread := ask(hour.Add(-c.kept))
+				assert.Equal(t, 1, found)
+				assert.False(t, unread)
+			}
+			siglake.fails = c.fails
+			start := hour.Add(c.later - 72*time.Hour)
+			for range 2 {
+				found, unread := ask(start)
+				assert.Equal(t, 1, found)
+				assert.True(t, unread)
+			}
+			close(siglake.goOn)
+			require.Eventually(t, func() bool {
+				_, whole, err := names.(sqlgen.Names).KeysOf(t.Context(), []*telemetrytypes.FieldKeySelector{{Name: "way", Signal: telemetrytypes.SignalLogs, SelectorMatchType: telemetrytypes.FieldSelectorMatchTypeExact, StartUnixMilli: start.UnixMilli()}})
+				return whole && err == nil
+			}, 5*time.Second, time.Millisecond)
+			found, unread := ask(start)
+			assert.Equal(t, 2, found, "asked again when the older records are read")
+			assert.False(t, unread)
+			before := siglake.asked
+			found, _ = ask(start)
+			assert.Equal(t, 2, found)
+			assert.LessOrEqual(t, siglake.asked, before+1, "of what is whole no more is asked again than a part of a step")
+		})
+	}
+}
+
+func TestBucketCacheOfWhatIsUnread(t *testing.T) {
+	bc, step := createTestBucketCache(t), qbtypes.Step{Duration: time.Second}
+	ask := func(until uint64) *mockQuery { return &mockQuery{fingerprint: "q", startMs: 1000, endMs: until} }
+	put := func(until uint64, warnings ...string) {
+		bc.Put(t.Context(), valuer.UUID{}, ask(until), step, &qbtypes.Result{Type: qbtypes.RequestTypeTimeSeries, Value: createTestTimeSeries("A", 1000, until, 1000), Warnings: warnings})
+		time.Sleep(10 * time.Millisecond)
+	}
+	put(5000, "another", sqlgen.OlderUnread)
+	kept, missing := bc.GetMissRanges(t.Context(), valuer.UUID{}, ask(5000), step)
+	assert.Nil(t, kept)
+	assert.Equal(t, []*qbtypes.TimeRange{{From: 1000, To: 5000}}, missing)
+
+	// What was kept before stays, and has nothing of what is not.
+	put(5000, "another")
+	put(9000, sqlgen.OlderUnread)
+	kept, missing = bc.GetMissRanges(t.Context(), valuer.UUID{}, ask(9000), step)
+	require.NotNil(t, kept)
+	assert.Equal(t, []string{"another"}, kept.Warnings)
+	assert.Equal(t, []*qbtypes.TimeRange{{From: 5000, To: 9000}}, missing)
 }
