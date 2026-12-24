@@ -504,6 +504,9 @@ The settings, as environment variables of SigNoz's server or as keys of its conf
 | `SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__TTL` | `1m` | how long names that were found are kept, and the values of a variable that is written in ClickHouse SQL |
 | `SIGNOZ_TELEMETRYSTORE_SIGLAKE_KEYS__LOOKBACK` | `24h` | how far back names are read when the server starts, and how far back a variable in ClickHouse SQL looks when it says nothing of time. 0 for no end |
 
+Where a reader holds the workspaces of others too, give this SigNoz a token that may ask of its own alone. Without one,
+this fork's own guard is the only thing between its users and the reader's other workspaces.
+
 The compose file is for a trial on one machine. For more than that, Siglake's
 [docs/running.md](https://github.com/siglake/siglake/blob/main/docs/running.md) says how its roles are run apart, with an
 object store, tokens and Kubernetes.
