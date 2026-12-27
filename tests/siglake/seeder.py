@@ -34,7 +34,7 @@ def send(kind: str, message, records: list) -> None:
 
 
 def refused(*_) -> None:
-    raise HTTPException(status_code=501, detail="audit logs come by no collector")
+    raise HTTPException(status_code=501, detail="the comparison does not carry audit logs over to the fork")
 
 
 otlp.PADDED = True
